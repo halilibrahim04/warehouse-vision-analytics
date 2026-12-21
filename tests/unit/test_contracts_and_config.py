@@ -400,7 +400,7 @@ class TestPackagingAndColabCompatibility:
         lowered = [dep.lower() for dep in vision_deps]
 
         assert any(dep.startswith("ultralytics") for dep in lowered)
-        assert any(dep.startswith("boxmot") for dep in lowered)
+        assert "boxmot>=26.0,<27.0" in lowered
         assert not any(dep.startswith("torch") for dep in lowered)
 
     def test_colab_notebook_uses_vision_extra_without_overwriting_torch(self) -> None:
@@ -418,3 +418,5 @@ class TestPackagingAndColabCompatibility:
         assert "PASS_GROUND_TRUTH = True" in code_text
         assert "--camera-id" in code_text
         assert "metrics.json" in code_text
+        assert "run.log" in code_text
+        assert "[-35:]" in code_text
