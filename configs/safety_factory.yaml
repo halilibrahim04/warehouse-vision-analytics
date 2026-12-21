@@ -1,0 +1,74 @@
+camera_id: cam_factory_ohs_01
+description: "Factory floor OHS scenario focusing on restricted machinery hazard zones and BoT-SORT tracking."
+
+source:
+  source_type: rtsp
+  uri: "${RTSP_FACTORY_URL:-rtsp://localhost:8554/factory_ohs}"
+  reconnect_attempts: 5
+  reconnect_delay_sec: 2.0
+
+detector:
+  detector_type: yolo
+  model_path: "${WEIGHTS_ROOT:-weights}/yolo11s.pt"
+  device: auto
+  confidence_threshold: 0.35
+  iou_threshold: 0.45
+  imgsz: 640
+  class_mapping:
+    0: person
+    7: truck
+  target_classes:
+    - person
+
+tracker:
+  tracker_type: botsort
+  track_high_thresh: 0.50
+  track_low_thresh: 0.10
+  new_track_thresh: 0.60
+  match_thresh: 0.80
+  track_buffer: 45
+  with_reid: true
+  reid_weights: "${WEIGHTS_ROOT:-weights}/osnet_x0_25_msmt17.pt"
+
+zones:
+  - zone_id: robotic_arm_perimeter
+    name: "Robotic Cell Restricted Perimeter"
+    zone_type: restricted_safety
+    coordinate_mode: normalized
+    polygon:
+      - [0.22, 0.22]
+      - [0.76, 0.22]
+      - [0.80, 0.78]
+      - [0.18, 0.78]
+    target_classes:
+      - person
+    anchor_point: bbox_overlap
+    min_overlap_ratio: 0.15
+    min_dwell_sec: 0.5
+    grace_period_sec: 0.6
+    boundary_hysteresis_px: 4.0
+    violation_cooldown_sec: 8.0
+    color_bgr: [0, 0, 255]
+
+  - zone_id: pedestrian_walkway_counter
+    name: "Safe Pedestrian Walkway Counter"
+    zone_type: counting_zone
+    coordinate_mode: normalized
+    polygon:
+      - [0.02, 0.78]
+      - [0.98, 0.78]
+      - [0.98, 0.98]
+      - [0.02, 0.98]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    grace_period_sec: 0.5
+    color_bgr: [0, 200, 0]
+
+output:
+  output_dir: "${OUTPUT_ROOT:-outputs}/factory_ohs_01"
+  write_jsonl: true
+  write_csv: true
+  write_summary_json: true
+  write_mot_txt: false
+  render_video: false

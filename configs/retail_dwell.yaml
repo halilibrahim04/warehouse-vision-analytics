@@ -1,0 +1,84 @@
+camera_id: cam_retail_store_01
+description: "Retail store analytics measuring shelf dwell time, checkout queue dwell, and entrance counts."
+
+source:
+  source_type: video
+  uri: "${DATA_ROOT:-data}/retail_store.mp4"
+
+detector:
+  detector_type: yolo
+  model_path: "${WEIGHTS_ROOT:-weights}/yolo11n.pt"
+  device: auto
+  confidence_threshold: 0.30
+  iou_threshold: 0.45
+  imgsz: 640
+  class_mapping:
+    0: person
+  target_classes:
+    - person
+
+tracker:
+  tracker_type: botsort
+  track_high_thresh: 0.45
+  track_low_thresh: 0.10
+  new_track_thresh: 0.55
+  match_thresh: 0.80
+  track_buffer: 40
+  with_reid: false
+
+zones:
+  - zone_id: promo_shelf_dwell
+    name: "Promotional Shelf Dwell Area"
+    zone_type: dwell_zone
+    coordinate_mode: normalized
+    polygon:
+      - [0.15, 0.25]
+      - [0.48, 0.25]
+      - [0.48, 0.70]
+      - [0.15, 0.70]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    min_dwell_sec: 8.0
+    grace_period_sec: 1.5
+    boundary_hysteresis_px: 5.0
+    color_bgr: [255, 200, 0]
+
+  - zone_id: checkout_queue_dwell
+    name: "Checkout Queue Zone"
+    zone_type: dwell_zone
+    coordinate_mode: normalized
+    polygon:
+      - [0.60, 0.30]
+      - [0.92, 0.30]
+      - [0.92, 0.85]
+      - [0.60, 0.85]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    min_dwell_sec: 15.0
+    grace_period_sec: 2.0
+    boundary_hysteresis_px: 5.0
+    color_bgr: [200, 120, 255]
+
+  - zone_id: store_entrance_line
+    name: "Store Main Entrance"
+    zone_type: counting_line
+    coordinate_mode: normalized
+    polygon:
+      - [0.10, 0.88]
+      - [0.90, 0.88]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    counting_direction: [0.0, -1.0]
+    color_bgr: [0, 255, 120]
+
+output:
+  output_dir: "${OUTPUT_ROOT:-outputs}/retail_store_01"
+  write_jsonl: true
+  write_csv: true
+  write_summary_json: true
+  write_mot_txt: true
+  render_video: true
+  video_filename: "retail_annotated.mp4"
