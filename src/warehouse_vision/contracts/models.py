@@ -403,6 +403,17 @@ class OutputConfig(BaseModel):
     video_codec: str = Field(default="mp4v", min_length=4, max_length=4)
 
 
+class EvaluationConfig(BaseModel):
+    """Ground-truth filtering and MOT evaluation parameters loaded from YAML."""
+
+    model_config = ConfigDict(frozen=True)
+
+    iou_threshold: float = Field(default=0.5, gt=0.0, le=1.0)
+    min_box_area_px: float = Field(default=0.0, ge=0.0)
+    gt_class_mapping: dict[str, str] = Field(default_factory=lambda: {"person": "person"})
+    ignore_unmapped_gt_classes: bool = True
+
+
 class PipelineConfig(BaseModel):
     """Top-level validated YAML configuration for a full analytics run."""
 
@@ -415,6 +426,7 @@ class PipelineConfig(BaseModel):
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)
     zones: list[ZoneConfig] = Field(default_factory=list)
     output: OutputConfig = Field(default_factory=OutputConfig)
+    evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
 
     @model_validator(mode="after")
     def validate_unique_zone_ids(self) -> PipelineConfig:

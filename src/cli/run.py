@@ -30,6 +30,11 @@ def main(
         "--source",
         help="Optional override for video path, RTSP URL, directory, or synthetic scenario.",
     ),
+    camera_id: str | None = typer.Option(
+        None,
+        "--camera-id",
+        help="Optional camera identifier override (auto-inferred from video stem if omitted).",
+    ),
     device: str | None = typer.Option(
         None,
         "--device",
@@ -55,13 +60,13 @@ def main(
     ground_truth: Path | None = typer.Option(  # noqa: B008
         None,
         "--ground-truth",
-        help="Optional ground-truth annotation path recorded for downstream MOT evaluation.",
+        help="Optional AI City JSON or MOTChallenge TXT ground truth to compute metrics.json.",
     ),
     render_video: bool = typer.Option(
         False,
         "--render-video",
         "--save-video",
-        help="Enable annotated video output when supported.",
+        help="Enable annotated MP4 video output with ROI, IDs, dwell timers, and alerts.",
     ),
 ) -> None:
     """Execute the analytics pipeline using the unified CLI contract."""
@@ -69,6 +74,7 @@ def main(
         result = execute_run(
             config=config,
             source=source,
+            camera_id=camera_id,
             device=device,
             out=out,
             tracker=tracker,
@@ -81,11 +87,19 @@ def main(
         raise typer.Exit(code=1) from exc
 
     summary = result.summary
+    mot = summary.get("mot_metrics")
+    mot_str = ""
+    if isinstance(mot, dict):
+        mot_str = (
+            f" | HOTA={mot['hota']:.4f} IDF1={mot['idf1']:.4f} "
+            f"MOTA={mot['mota']:.4f} IDSW={mot['idsw']}"
+        )
+
     typer.secho(
         f"Completed camera='{summary['camera_id']}' | "
         f"frames={summary['frames_processed']} | "
         f"events={summary['total_events']} | "
-        f"avg_fps={summary['avg_fps']} | "
+        f"avg_fps={summary['avg_fps']}{mot_str} | "
         f"out={result.output_dir}",
         fg=typer.colors.GREEN,
     )

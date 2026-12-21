@@ -7,11 +7,14 @@ from warehouse_vision.io.video_source import (
     SyntheticFrameSource,
     create_frame_source,
 )
+from warehouse_vision.io.video_writer import BaseVideoWriter, OpenCVVideoWriter
 
 __all__ = [
     "BaseFrameSource",
+    "BaseVideoWriter",
     "ImageSequenceFrameSource",
     "OpenCVFrameSource",
+    "OpenCVVideoWriter",
     "SyntheticFrameSource",
     "create_frame_source",
 ]

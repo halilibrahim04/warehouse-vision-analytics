@@ -1,0 +1,95 @@
+camera_id: Warehouse_026
+description: "AI City MTMC_Tracking_2026 test/Warehouse_026 starter config (YOLO + BoT-SORT)."
+
+source:
+  source_type: video
+  uri: "${DATA_ROOT:-data}/MTMC_Tracking_2026/test/Warehouse_026/videos/Camera_0000.mp4"
+  reconnect_attempts: 2
+  reconnect_delay_sec: 1.0
+
+detector:
+  detector_type: yolo
+  model_path: "${WEIGHTS_ROOT:-weights}/yolo11s.pt"
+  device: auto
+  confidence_threshold: 0.30
+  iou_threshold: 0.45
+  imgsz: 640
+  class_mapping:
+    0: person
+  target_classes:
+    - person
+
+tracker:
+  tracker_type: botsort
+  track_high_thresh: 0.50
+  track_low_thresh: 0.10
+  new_track_thresh: 0.60
+  match_thresh: 0.80
+  track_buffer: 45
+  with_reid: false
+  reid_weights: "${WEIGHTS_ROOT:-weights}/osnet_x0_25_msmt17.pt"
+
+zones:
+  - zone_id: wh026_restricted_aisle
+    name: "Restricted Equipment Aisle"
+    zone_type: restricted_safety
+    coordinate_mode: normalized
+    polygon:
+      - [0.10, 0.25]
+      - [0.44, 0.25]
+      - [0.44, 0.86]
+      - [0.10, 0.86]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    min_dwell_sec: 1.5
+    grace_period_sec: 0.8
+    boundary_hysteresis_px: 5.0
+    violation_cooldown_sec: 10.0
+    color_bgr: [0, 0, 255]
+
+  - zone_id: wh026_staging_dwell
+    name: "Warehouse Staging Dwell Zone"
+    zone_type: dwell_zone
+    coordinate_mode: normalized
+    polygon:
+      - [0.56, 0.30]
+      - [0.92, 0.30]
+      - [0.92, 0.85]
+      - [0.56, 0.85]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    min_dwell_sec: 5.0
+    grace_period_sec: 1.0
+    boundary_hysteresis_px: 4.0
+    color_bgr: [0, 180, 255]
+
+  - zone_id: wh026_main_gate
+    name: "Main Corridor Gate"
+    zone_type: counting_line
+    coordinate_mode: normalized
+    polygon:
+      - [0.50, 0.15]
+      - [0.50, 0.90]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    counting_direction: [1.0, 0.0]
+    color_bgr: [0, 220, 100]
+
+evaluation:
+  iou_threshold: 0.50
+  min_box_area_px: 400.0
+  gt_class_mapping:
+    Person: person
+  ignore_unmapped_gt_classes: true
+
+output:
+  output_dir: "${OUTPUT_ROOT:-outputs}/Warehouse_026"
+  write_jsonl: true
+  write_csv: true
+  write_summary_json: true
+  write_mot_txt: true
+  render_video: false
+  video_filename: "warehouse_026_annotated.mp4"
