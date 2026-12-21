@@ -16,7 +16,7 @@ from src.cli.prepare_dataset import prepare_dataset_app
 from src.cli.train import train_app
 from typer.testing import CliRunner
 
-from warehouse_vision.cli import app
+from warehouse_vision.cli import app, execute_train
 from warehouse_vision.training.dataset_builder import (
     CLASS_NAMES,
     DatasetBuildConfig,
@@ -24,7 +24,13 @@ from warehouse_vision.training.dataset_builder import (
     clip_and_normalize_xyxy_to_xywh,
     load_dataset_build_config,
 )
-from warehouse_vision.training.finetune import load_training_config, run_finetune
+from warehouse_vision.training.finetune import (
+    TrainingConfig,
+    load_training_config,
+    parse_batch_value,
+    parse_cache_value,
+    run_finetune,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_CONFIG_YAML = REPO_ROOT / "configs" / "training" / "warehouse_3class.yaml"
@@ -171,6 +177,98 @@ class TestDatasetBuilder:
         for line in lines:
             parts = [float(p) for p in line.split()[1:]]
             assert all(0.0 <= v <= 1.0 for v in parts)
+        assert result.stats["missing_train_classes"] == []
+
+    def test_missing_train_class_warns_and_raises_by_default(self, tmp_path: Path) -> None:
+        data_root = tmp_path / "aicity_missing"
+        for scene_rel, cam_name, gt_dict in [
+            (
+                "train/Warehouse_000",
+                "Camera_0000.mp4",
+                {
+                    "0": [
+                        {
+                            "object type": "Person",
+                            "object id": 1,
+                            "2d bounding box visible": {"Camera_0000": [100, 50, 200, 250]},
+                        },
+                        {
+                            "object type": "Forklift",
+                            "object id": 2,
+                            "2d bounding box visible": {"Camera_0000": [220, 100, 380, 300]},
+                        },
+                        # Deliberately NO PalletTruck in train split
+                    ]
+                },
+            ),
+            (
+                "val/Warehouse_020",
+                "Camera_0000.mp4",
+                {
+                    "0": [
+                        {
+                            "object type": "PalletTruck",
+                            "object id": 3,
+                            "2d bounding box visible": {"Camera_0000": [300, 150, 450, 300]},
+                        }
+                    ]
+                },
+            ),
+        ]:
+            scene_dir = data_root / scene_rel
+            (scene_dir / "videos").mkdir(parents=True, exist_ok=True)
+            (scene_dir / "videos" / cam_name).write_bytes(b"fake")
+            (scene_dir / "ground_truth.json").write_text(json.dumps(gt_dict), encoding="utf-8")
+
+        def _fake_iter(
+            _video: Path, _stride: int, _max_f: int | None
+        ) -> Iterator[tuple[int, np.ndarray]]:
+            yield (0, np.zeros((400, 800, 3), dtype=np.uint8))
+
+        def _fake_save(path: Path, _frame: np.ndarray, _quality: int) -> None:
+            path.write_bytes(b"jpg")
+
+        strict_out = tmp_path / "strict_out"
+        strict_cfg = DatasetBuildConfig(
+            data_root=str(data_root),
+            output_dir=str(strict_out),
+            train_scenes=["train/Warehouse_000"],
+            val_scenes=["val/Warehouse_020"],
+            frame_stride=1,
+        )
+        assert strict_cfg.require_all_classes_in_train is True
+
+        with (
+            pytest.warns(UserWarning, match="pallet_truck"),
+            pytest.raises(ValueError, match="pallet_truck"),
+        ):
+            build_yolo_dataset(
+                strict_cfg,
+                frame_iterator_fn=_fake_iter,
+                image_saver_fn=_fake_save,
+            )
+
+        # Stats file should still be written for post-mortem diagnosis.
+        strict_stats = json.loads((strict_out / "dataset_stats.json").read_text(encoding="utf-8"))
+        assert strict_stats["missing_train_classes"] == ["pallet_truck"]
+        assert strict_stats["splits"]["train"]["class_instances"]["pallet_truck"] == 0
+
+        # When require_all_classes_in_train=False, emit warning but allow dataset build to finish.
+        permissive_out = tmp_path / "permissive_out"
+        permissive_cfg = strict_cfg.model_copy(
+            update={
+                "output_dir": str(permissive_out),
+                "require_all_classes_in_train": False,
+            }
+        )
+        with pytest.warns(UserWarning, match="pallet_truck"):
+            result = build_yolo_dataset(
+                permissive_cfg,
+                frame_iterator_fn=_fake_iter,
+                image_saver_fn=_fake_save,
+            )
+        assert result.dataset_yaml_path.is_file()
+        assert result.stats["missing_train_classes"] == ["pallet_truck"]
 
 
 class TestTrainingConfigAndRunner:
@@ -181,13 +279,49 @@ class TestTrainingConfigAndRunner:
         assert ds_cfg.frame_stride == 30
         assert ds_cfg.min_box_area_px == 400.0
         assert ds_cfg.max_empty_ratio == 0.05
+        assert ds_cfg.require_all_classes_in_train is True
 
         tr_cfg = load_training_config(TRAIN_CONFIG_YAML)
         assert tr_cfg.base_model == "yolo11s.pt"
         assert tr_cfg.imgsz == 960
         assert tr_cfg.amp is True
-        assert tr_cfg.batch == 8
+        assert tr_cfg.batch == pytest.approx(0.80)
+        assert tr_cfg.cache == "ram"
+        assert tr_cfg.workers == 4
         assert tr_cfg.hsv_v >= 0.4
+
+    def test_training_config_batch_cache_and_workers_validation(self) -> None:
+        # Valid batch modes: positive int, -1, float VRAM fraction in (0, 1], "auto"
+        assert TrainingConfig().batch == pytest.approx(0.80)
+        assert TrainingConfig().cache == "ram"
+        assert TrainingConfig().workers == 4
+
+        assert TrainingConfig(batch=16).batch == 16
+        assert TrainingConfig(batch=-1).batch == -1
+        assert TrainingConfig(batch=0.80).batch == pytest.approx(0.80)
+        assert TrainingConfig(batch="auto").batch == -1
+        assert TrainingConfig(batch="0.75").batch == pytest.approx(0.75)
+        assert parse_batch_value("-1") == -1
+
+        for bad_batch in (0, -2, 1.5, 0.0, -0.5, True, "invalid"):
+            with pytest.raises((ValidationError, ValueError)):
+                TrainingConfig(batch=bad_batch)  # type: ignore[arg-type]
+
+        # Valid cache modes: "ram", "disk", False
+        assert TrainingConfig(cache="ram").cache == "ram"
+        assert TrainingConfig(cache="disk").cache == "disk"
+        assert TrainingConfig(cache=False).cache is False
+        assert TrainingConfig(cache="false").cache is False  # type: ignore[arg-type]
+        assert parse_cache_value("DISK") == "disk"
+
+        for bad_cache in (True, "ssd", "invalid"):
+            with pytest.raises((ValidationError, ValueError)):
+                TrainingConfig(cache=bad_cache)  # type: ignore[arg-type]
+
+        assert TrainingConfig(workers=0).workers == 0
+        assert TrainingConfig(workers=6).workers == 6
+        with pytest.raises(ValidationError):
+            TrainingConfig(workers=-1)
 
     def test_run_finetune_lazy_import_and_mocked_export(self, tmp_path: Path) -> None:
         assert "ultralytics" not in sys.modules
@@ -254,6 +388,8 @@ class TestTrainingConfigAndRunner:
 
         assert captured_train_kwargs["epochs"] == 3
         assert captured_train_kwargs["batch"] == -1
+        assert captured_train_kwargs["cache"] == "ram"
+        assert captured_train_kwargs["workers"] == 4
         assert captured_train_kwargs["amp"] is True
         assert result.best_weights_path == out_dir / "best.pt"
         assert result.best_weights_path.is_file()
@@ -262,9 +398,67 @@ class TestTrainingConfigAndRunner:
         assert result.summary_json_path.is_file()
 
         summary = json.loads(result.summary_json_path.read_text(encoding="utf-8"))
+        assert summary["batch"] == -1
+        assert summary["cache"] == "ram"
+        assert summary["workers"] == 4
         assert summary["metrics"]["mAP50"] == pytest.approx(0.84)
         assert summary["metrics"]["mAP50_95"] == pytest.approx(0.62)
         assert set(summary["metrics"]["per_class"].keys()) == {"person", "forklift", "pallet_truck"}
+
+        # Verify float auto-VRAM batch, cache="disk"/False, and workers forward to train().
+        captured_train_kwargs.clear()
+        run_finetune(
+            tr_cfg,
+            dataset_yaml_override=ds_yaml,
+            output_dir_override=tmp_path / "train_out_vram",
+            device_override="cpu",
+            epochs_override=2,
+            batch_override=0.80,
+            cache_override="disk",
+            workers_override=6,
+            model_loader=lambda _w: _FakeYOLO(),
+        )
+        assert captured_train_kwargs["batch"] == pytest.approx(0.80)
+        assert captured_train_kwargs["cache"] == "disk"
+        assert captured_train_kwargs["workers"] == 6
+
+        captured_train_kwargs.clear()
+        run_finetune(
+            tr_cfg,
+            dataset_yaml_override=ds_yaml,
+            output_dir_override=tmp_path / "train_out_nocache",
+            device_override="cpu",
+            epochs_override=1,
+            batch_override=16,
+            cache_override=False,
+            workers_override=2,
+            model_loader=lambda _w: _FakeYOLO(),
+        )
+        assert captured_train_kwargs["batch"] == 16
+        assert captured_train_kwargs["cache"] is False
+        assert captured_train_kwargs["workers"] == 2
+
+    def test_execute_train_parses_float_batch_and_cache_cli_strings(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, Any] = {}
+
+        def _fake_run_finetune(config: TrainingConfig, **kwargs: Any) -> Any:
+            captured["config"] = config
+            captured.update(kwargs)
+            return None
+
+        monkeypatch.setattr("warehouse_vision.cli.run_finetune", _fake_run_finetune)
+        execute_train(
+            config=TRAIN_CONFIG_YAML,
+            out=tmp_path / "out",
+            batch="0.80",
+            cache="false",
+            workers=6,
+        )
+        assert captured["batch_override"] == pytest.approx(0.80)
+        assert captured["cache_override"] is False
+        assert captured["workers_override"] == 6
 
     def test_prepare_dataset_and_train_cli_error_handling(self, tmp_path: Path) -> None:
         runner = CliRunner()

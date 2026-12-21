@@ -55,7 +55,18 @@ def main(
     batch: str | None = typer.Option(
         None,
         "--batch",
-        help="Optional override for batch size (integer or 'auto').",
+        help="Batch size override (int >=1, -1, float VRAM fraction e.g. 0.80, or 'auto').",
+    ),
+    cache: str | None = typer.Option(
+        None,
+        "--cache",
+        help="Optional override for Ultralytics dataset cache ('ram', 'disk', or 'false').",
+    ),
+    workers: int | None = typer.Option(
+        None,
+        "--workers",
+        min=0,
+        help="Optional override for DataLoader worker count.",
     ),
     export_onnx: bool = typer.Option(
         False,
@@ -73,6 +84,8 @@ def main(
             epochs=epochs,
             imgsz=imgsz,
             batch=batch,
+            cache=cache,
+            workers=workers,
             export_onnx=True if export_onnx else None,
         )
     except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:

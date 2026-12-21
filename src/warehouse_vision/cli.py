@@ -26,6 +26,8 @@ from warehouse_vision.training.dataset_builder import (
 from warehouse_vision.training.finetune import (
     TrainingResult,
     load_training_config,
+    parse_batch_value,
+    parse_cache_value,
     run_finetune,
 )
 
@@ -124,6 +126,7 @@ def execute_prepare_dataset(
     max_cameras_per_scene: int | None = None,
     min_box_area_px: float | None = None,
     max_empty_ratio: float | None = None,
+    require_all_classes_in_train: bool | None = None,
 ) -> DatasetBuildResult:
     """Shared entry point for `warehouse-vision prepare-dataset` and `src.cli.prepare_dataset`."""
     parsed = load_dataset_build_config(config)
@@ -142,6 +145,8 @@ def execute_prepare_dataset(
         updates["min_box_area_px"] = min_box_area_px
     if max_empty_ratio is not None:
         updates["max_empty_ratio"] = max_empty_ratio
+    if require_all_classes_in_train is not None:
+        updates["require_all_classes_in_train"] = require_all_classes_in_train
     effective = parsed.model_copy(update=updates) if updates else parsed
     return build_yolo_dataset(effective)
 
@@ -155,13 +160,14 @@ def execute_train(
     epochs: int | None = None,
     imgsz: int | None = None,
     batch: str | None = None,
+    cache: str | None = None,
+    workers: int | None = None,
     export_onnx: bool | None = None,
 ) -> TrainingResult:
     """Shared entry point for `warehouse-vision train` and `src.cli.train`."""
     parsed = load_training_config(config)
-    batch_val: int | str | None = None
-    if batch is not None:
-        batch_val = "auto" if batch.strip().lower() == "auto" else int(batch)
+    batch_val = parse_batch_value(batch) if batch is not None else None
+    cache_val = parse_cache_value(cache) if cache is not None else None
     return run_finetune(
         parsed,
         dataset_yaml_override=dataset_yaml,
@@ -170,6 +176,8 @@ def execute_train(
         epochs_override=epochs,
         imgsz_override=imgsz,
         batch_override=batch_val,
+        cache_override=cache_val,
+        workers_override=workers,
         export_onnx_override=export_onnx,
     )
 
@@ -481,6 +489,11 @@ def prepare_dataset_cmd(
         max=1.0,
         help="Maximum fraction of background/empty frames retained per split.",
     ),
+    require_all_classes_in_train: bool | None = typer.Option(
+        None,
+        "--require-all-classes-in-train/--allow-missing-classes",
+        help="Fail fast if any target class has 0 instances in the training split.",
+    ),
 ) -> None:
     """Convert AI City MTMC_Tracking_2026 scenes into a 3-class Ultralytics YOLO dataset."""
     try:
@@ -493,6 +506,7 @@ def prepare_dataset_cmd(
             max_cameras_per_scene=max_cameras_per_scene,
             min_box_area_px=min_box_area_px,
             max_empty_ratio=max_empty_ratio,
+            require_all_classes_in_train=require_all_classes_in_train,
         )
     except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
         typer.secho(f"Dataset preparation failed: {exc}", fg=typer.colors.RED, err=True)
@@ -545,7 +559,18 @@ def train_cmd(
     batch: str | None = typer.Option(
         None,
         "--batch",
-        help="Optional override for batch size (integer or 'auto').",
+        help="Batch size override (int >=1, -1, float VRAM fraction e.g. 0.80, or 'auto').",
+    ),
+    cache: str | None = typer.Option(
+        None,
+        "--cache",
+        help="Optional override for Ultralytics dataset cache ('ram', 'disk', or 'false').",
+    ),
+    workers: int | None = typer.Option(
+        None,
+        "--workers",
+        min=0,
+        help="Optional override for DataLoader worker count.",
     ),
     export_onnx: bool = typer.Option(
         False,
@@ -563,6 +588,8 @@ def train_cmd(
             epochs=epochs,
             imgsz=imgsz,
             batch=batch,
+            cache=cache,
+            workers=workers,
             export_onnx=True if export_onnx else None,
         )
     except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:

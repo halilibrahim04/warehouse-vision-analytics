@@ -15,6 +15,7 @@ dataset:
   max_cameras_per_scene: 4
   min_box_area_px: 400.0
   max_empty_ratio: 0.05
+  require_all_classes_in_train: true
   image_ext: ".jpg"
   jpeg_quality: 92
 
@@ -25,8 +26,10 @@ training:
   run_name: "yolo11s_warehouse_3class"
   epochs: 50
   imgsz: 960
-  batch: 8
+  # Accepts positive int, -1 (Ultralytics auto), or float in (0, 1] for auto-VRAM fill
+  batch: 0.80
   device: "auto"
+  cache: "ram"
   workers: 4
   amp: true
   patience: 15

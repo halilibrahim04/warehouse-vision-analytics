@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import warnings
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +16,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from warehouse_vision.config.loader import ConfigError, expand_env_vars
+
+logger = logging.getLogger(__name__)
 
 CLASS_NAMES: dict[int, str] = {
     0: "person",
@@ -54,6 +58,7 @@ class DatasetBuildConfig(BaseModel):
     max_cameras_per_scene: int | None = Field(default=None, ge=1)
     min_box_area_px: float = Field(default=400.0, ge=0.0)
     max_empty_ratio: float = Field(default=0.05, ge=0.0, le=1.0)
+    require_all_classes_in_train: bool = True
     image_ext: str = Field(default=".jpg")
     jpeg_quality: int = Field(default=92, ge=50, le=100)
 
@@ -385,11 +390,20 @@ def build_yolo_dataset(
         encoding="utf-8",
     )
 
+    train_class_counts = split_stats["train"]["class_instances"]
+    missing_train_classes = [
+        cls_name
+        for cls_name in CLASS_NAMES.values()
+        if int(train_class_counts.get(cls_name, 0)) == 0
+    ]
+
     stats_payload: dict[str, Any] = {
         "class_names": CLASS_NAMES,
         "frame_stride": config.frame_stride,
         "min_box_area_px": config.min_box_area_px,
         "max_empty_ratio": config.max_empty_ratio,
+        "require_all_classes_in_train": config.require_all_classes_in_train,
+        "missing_train_classes": missing_train_classes,
         "splits": split_stats,
     }
     stats_json_path = out_dir / "dataset_stats.json"
@@ -397,6 +411,20 @@ def build_yolo_dataset(
         json.dumps(stats_payload, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
+
+    if missing_train_classes:
+        missing_str = ", ".join(missing_train_classes)
+        warning_msg = (
+            f"Training split has 0 instances for target class(es): {missing_str} "
+            f"(train class_instances={train_class_counts}, "
+            f"train_scenes={split_stats['train']['scenes']}). "
+            "Training with missing classes produces 0.0 AP for those classes; add training "
+            "scenes containing all target classes or set require_all_classes_in_train=false."
+        )
+        logger.warning(warning_msg)
+        warnings.warn(warning_msg, UserWarning, stacklevel=2)
+        if config.require_all_classes_in_train:
+            raise ValueError(warning_msg)
 
     return DatasetBuildResult(
         output_dir=out_dir,

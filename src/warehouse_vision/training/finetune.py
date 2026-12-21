@@ -3,18 +3,76 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from warehouse_vision.config.loader import ConfigError, expand_env_vars
 from warehouse_vision.training.dataset_builder import CLASS_NAMES
+
+CacheOption = Literal["ram", "disk", False]
+
+
+def parse_batch_value(raw: int | float | str) -> int | float:
+    """Parse Ultralytics batch setting: positive int, -1 (auto), float in (0, 1], or 'auto'."""
+    if isinstance(raw, bool):
+        raise ValueError("batch cannot be a boolean; use an int (>=1 or -1) or float in (0, 1]")
+    if isinstance(raw, int):
+        if raw == -1 or raw >= 1:
+            return raw
+        raise ValueError(f"Invalid integer batch={raw}; expected -1 or >= 1")
+    if isinstance(raw, float):
+        if math.isfinite(raw) and 0.0 < raw <= 1.0:
+            return raw
+        raise ValueError(f"Invalid float batch={raw}; expected a VRAM fraction in (0.0, 1.0]")
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text == "auto":
+            return -1
+        if text and "." not in text and "e" not in text:
+            try:
+                int_val = int(text)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid batch='{raw}'; expected int (>=1 or -1), float in (0, 1], or 'auto'"
+                ) from exc
+            if int_val == -1 or int_val >= 1:
+                return int_val
+            raise ValueError(f"Invalid integer batch={int_val}; expected -1 or >= 1")
+        try:
+            float_val = float(text)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid batch='{raw}'; expected int (>=1 or -1), float in (0, 1], or 'auto'"
+            ) from exc
+        if math.isfinite(float_val) and 0.0 < float_val <= 1.0:
+            return float_val
+        raise ValueError(f"Invalid float batch={float_val}; expected a VRAM fraction in (0.0, 1.0]")
+    raise ValueError(f"Unsupported batch type '{type(raw).__name__}'")
+
+
+def parse_cache_value(raw: CacheOption | str | bool) -> CacheOption:
+    """Parse Ultralytics dataset cache setting: 'ram', 'disk', or False."""
+    if raw is False:
+        return False
+    if raw is True:
+        raise ValueError("Invalid cache=True; expected 'ram', 'disk', or False")
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm == "ram":
+            return "ram"
+        if norm == "disk":
+            return "disk"
+        if norm == "false":
+            return False
+    raise ValueError(f"Invalid cache={raw!r}; expected 'ram', 'disk', or False")
 
 
 class TrainingConfig(BaseModel):
@@ -33,8 +91,9 @@ class TrainingConfig(BaseModel):
     run_name: str = Field(default="yolo11s_warehouse_3class", min_length=1)
     epochs: int = Field(default=50, ge=1)
     imgsz: int = Field(default=960, ge=320)
-    batch: int | str = Field(default=8)
+    batch: int | float = Field(default=0.80)
     device: str = Field(default="auto", min_length=1)
+    cache: CacheOption = Field(default="ram")
     workers: int = Field(default=4, ge=0)
     amp: bool = True
     patience: int = Field(default=15, ge=1)
@@ -53,6 +112,16 @@ class TrainingConfig(BaseModel):
     close_mosaic: int = Field(default=10, ge=0)
     export_onnx: bool = False
     onnx_opset: int = Field(default=17, ge=11)
+
+    @field_validator("batch", mode="before")
+    @classmethod
+    def _validate_batch(cls, value: Any) -> int | float:
+        return parse_batch_value(value)
+
+    @field_validator("cache", mode="before")
+    @classmethod
+    def _validate_cache(cls, value: Any) -> CacheOption:
+        return parse_cache_value(value)
 
 
 @dataclass(frozen=True)
@@ -178,7 +247,9 @@ def run_finetune(
     device_override: str | None = None,
     epochs_override: int | None = None,
     imgsz_override: int | None = None,
-    batch_override: int | str | None = None,
+    batch_override: int | float | str | None = None,
+    cache_override: CacheOption | str | bool | None = None,
+    workers_override: int | None = None,
     export_onnx_override: bool | None = None,
     model_loader: Callable[[str], Any] | None = None,
 ) -> TrainingResult:
@@ -193,8 +264,15 @@ def run_finetune(
     resolved_device = _resolve_device(device_override or config.device)
     epochs = epochs_override if epochs_override is not None else config.epochs
     imgsz = imgsz_override if imgsz_override is not None else config.imgsz
-    raw_batch = batch_override if batch_override is not None else config.batch
-    batch: int = -1 if str(raw_batch).strip().lower() == "auto" else int(raw_batch)
+    batch: int | float = (
+        parse_batch_value(batch_override) if batch_override is not None else config.batch
+    )
+    cache: CacheOption = (
+        parse_cache_value(cache_override) if cache_override is not None else config.cache
+    )
+    workers = workers_override if workers_override is not None else config.workers
+    if workers < 0:
+        raise ValueError(f"workers must be >= 0, got {workers}")
     export_onnx = export_onnx_override if export_onnx_override is not None else config.export_onnx
 
     if model_loader is not None:
@@ -215,7 +293,8 @@ def run_finetune(
         "imgsz": imgsz,
         "batch": batch,
         "device": resolved_device,
-        "workers": config.workers,
+        "cache": cache,
+        "workers": workers,
         "amp": config.amp,
         "patience": config.patience,
         "seed": config.seed,
@@ -274,7 +353,9 @@ def run_finetune(
         "device": resolved_device,
         "epochs": epochs,
         "imgsz": imgsz,
-        "batch": raw_batch,
+        "batch": batch,
+        "cache": cache,
+        "workers": workers,
         "amp": config.amp,
         "augmentations": {
             "hsv_h": config.hsv_h,

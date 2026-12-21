@@ -449,3 +449,8 @@ class TestPackagingAndColabCompatibility:
         assert "/content/datasets/warehouse_3class" in train_code
         assert "best.pt" in train_code
         assert "warehouse_3class_best.pt" in train_code
+        assert "PYTHONUNBUFFERED" in train_code
+        assert "subprocess.Popen" in train_code
+        assert "sys.stdout.flush()" in train_code
+        assert "--cache" in train_code
+        assert "--workers" in train_code

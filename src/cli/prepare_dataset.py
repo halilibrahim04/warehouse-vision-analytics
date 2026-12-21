@@ -66,6 +66,11 @@ def main(
         max=1.0,
         help="Maximum fraction of background/empty frames retained per split.",
     ),
+    require_all_classes_in_train: bool | None = typer.Option(
+        None,
+        "--require-all-classes-in-train/--allow-missing-classes",
+        help="Fail fast if any target class has 0 instances in the training split.",
+    ),
 ) -> None:
     """Convert AI City scenes into a 3-class Ultralytics YOLO dataset."""
     try:
@@ -78,6 +83,7 @@ def main(
             max_cameras_per_scene=max_cameras_per_scene,
             min_box_area_px=min_box_area_px,
             max_empty_ratio=max_empty_ratio,
+            require_all_classes_in_train=require_all_classes_in_train,
         )
     except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
         typer.secho(f"Dataset preparation failed: {exc}", fg=typer.colors.RED, err=True)
