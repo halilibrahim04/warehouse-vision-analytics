@@ -1,0 +1,87 @@
+camera_id: cam_synthetic_01
+description: "Local CPU synthetic scenario verifying ROI safety violation, dwell grace period, and line counting."
+
+source:
+  source_type: synthetic
+  uri: warehouse_mixed_demo
+  fps_override: 10.0
+  frame_width: 1280
+  frame_height: 720
+  max_frames: 150
+
+detector:
+  detector_type: mock
+  confidence_threshold: 0.25
+  class_mapping:
+    0: person
+    1: forklift
+  target_classes:
+    - person
+    - forklift
+
+tracker:
+  tracker_type: iou
+  track_high_thresh: 0.5
+  track_low_thresh: 0.1
+  new_track_thresh: 0.6
+  match_thresh: 0.8
+  track_buffer: 30
+
+zones:
+  - zone_id: safety_forklift_lane
+    name: "Forklift Restricted Lane"
+    zone_type: restricted_safety
+    coordinate_mode: normalized
+    polygon:
+      - [0.10, 0.25]
+      - [0.45, 0.25]
+      - [0.45, 0.85]
+      - [0.10, 0.85]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    min_dwell_sec: 1.5
+    grace_period_sec: 0.5
+    grace_max_frames: 5
+    boundary_hysteresis_px: 4.0
+    violation_cooldown_sec: 5.0
+    color_bgr: [0, 0, 255]
+
+  - zone_id: loading_dock_dwell
+    name: "Loading Dock Staging Area"
+    zone_type: dwell_zone
+    coordinate_mode: normalized
+    polygon:
+      - [0.55, 0.30]
+      - [0.90, 0.30]
+      - [0.90, 0.80]
+      - [0.55, 0.80]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    min_dwell_sec: 3.0
+    grace_period_sec: 1.0
+    boundary_hysteresis_px: 4.0
+    color_bgr: [255, 165, 0]
+
+  - zone_id: main_aisle_gate
+    name: "Main Aisle Entry/Exit Line"
+    zone_type: counting_line
+    coordinate_mode: normalized
+    polygon:
+      - [0.50, 0.15]
+      - [0.50, 0.90]
+    target_classes:
+      - person
+    anchor_point: bottom_center
+    counting_direction: [1.0, 0.0]
+    color_bgr: [0, 255, 0]
+
+output:
+  output_dir: "${OUTPUT_ROOT:-outputs}/synthetic_demo"
+  write_jsonl: true
+  write_csv: true
+  write_summary_json: true
+  write_mot_txt: true
+  render_video: false
+  video_filename: "synthetic_annotated.mp4"
