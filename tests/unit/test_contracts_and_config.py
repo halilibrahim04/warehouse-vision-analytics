@@ -307,6 +307,8 @@ class TestConfigLoaderAndSamples:
             "default_warehouse.yaml",
             "safety_factory.yaml",
             "retail_dwell.yaml",
+            "warehouse_020.yaml",
+            "warehouse_026.yaml",
         ],
     )
     def test_all_sample_yaml_configs_load_cleanly(self, yaml_name: str) -> None:
@@ -412,3 +414,7 @@ class TestPackagingAndColabCompatibility:
         assert ".[vision]" in code_text
         assert "only-if-needed" in code_text
         assert "torch.cuda.is_available()" in code_text
+        assert "configs/default_warehouse.yaml" in code_text
+        assert "PASS_GROUND_TRUTH = True" in code_text
+        assert "--camera-id" in code_text
+        assert "metrics.json" in code_text

@@ -1,4 +1,4 @@
-"""Pipeline orchestrator connecting frame source, detector, tracker, analytics, and reporting."""
+"""Pipeline orchestrator connecting source, detector, tracker, analytics, overlay, and GT eval."""
 
 from __future__ import annotations
 
@@ -17,7 +17,11 @@ from warehouse_vision.contracts.models import (
 )
 from warehouse_vision.detectors.base import BaseDetector
 from warehouse_vision.detectors.factory import create_detector
+from warehouse_vision.evaluation.ground_truth import MOTBox, load_ground_truth, resolve_camera_id
+from warehouse_vision.evaluation.mot_metrics import evaluate_mot
 from warehouse_vision.io.video_source import BaseFrameSource, create_frame_source
+from warehouse_vision.io.video_writer import BaseVideoWriter, OpenCVVideoWriter
+from warehouse_vision.presentation.overlay import OverlayRenderer
 from warehouse_vision.reporting.sinks import EventReportWriter, LatencyStats
 from warehouse_vision.synthetic.scenarios import SyntheticScenario, get_synthetic_scenario
 from warehouse_vision.trackers.base import BaseTracker
@@ -34,6 +38,7 @@ class RunResult:
     summary: dict[str, Any]
     events: list[ZoneEvent]
     dwell_records: list[DwellRecord]
+    metrics: dict[str, Any] | None = None
 
 
 def _infer_source_type(source_uri: str, fallback: SourceType) -> SourceType:
@@ -52,6 +57,7 @@ def _infer_source_type(source_uri: str, fallback: SourceType) -> SourceType:
 def apply_runtime_overrides(
     config: PipelineConfig,
     *,
+    camera_id: str | None = None,
     source_uri: str | None = None,
     device: str | None = None,
     output_dir: str | Path | None = None,
@@ -81,26 +87,28 @@ def apply_runtime_overrides(
     if render_video is not None:
         output_updates["render_video"] = render_video
 
-    return config.model_copy(
-        update={
-            "source": config.source.model_copy(update=source_updates)
-            if source_updates
-            else config.source,
-            "detector": config.detector.model_copy(update=detector_updates)
-            if detector_updates
-            else config.detector,
-            "tracker": config.tracker.model_copy(update=tracker_updates)
-            if tracker_updates
-            else config.tracker,
-            "output": config.output.model_copy(update=output_updates)
-            if output_updates
-            else config.output,
-        }
-    )
+    top_updates: dict[str, Any] = {
+        "source": config.source.model_copy(update=source_updates)
+        if source_updates
+        else config.source,
+        "detector": config.detector.model_copy(update=detector_updates)
+        if detector_updates
+        else config.detector,
+        "tracker": config.tracker.model_copy(update=tracker_updates)
+        if tracker_updates
+        else config.tracker,
+        "output": config.output.model_copy(update=output_updates)
+        if output_updates
+        else config.output,
+    }
+    if camera_id is not None and camera_id.strip():
+        top_updates["camera_id"] = camera_id.strip()
+
+    return config.model_copy(update=top_updates)
 
 
 class PipelineRunner:
-    """Executes the decoupled video analytics pipeline and writes structured reports."""
+    """Executes the decoupled video analytics pipeline, optional rendering, and GT evaluation."""
 
     def __init__(
         self,
@@ -111,10 +119,14 @@ class PipelineRunner:
         tracker: BaseTracker | None = None,
         analytics: AnalyticsEngine | None = None,
         reporter: EventReportWriter | None = None,
+        renderer: OverlayRenderer | None = None,
+        video_writer: BaseVideoWriter | None = None,
         ground_truth_path: Path | None = None,
+        gt_camera_id: str | None = None,
     ) -> None:
         self._config = config
         self._ground_truth_path = ground_truth_path
+        self._gt_camera_id = gt_camera_id
 
         scenario: SyntheticScenario | None = None
         if config.source.source_type == SourceType.SYNTHETIC:
@@ -147,15 +159,47 @@ class PipelineRunner:
             zones=config.zones,
         )
         self._reporter = reporter or EventReportWriter(config.output)
+        self._renderer = renderer
+        self._video_writer = video_writer
+
+    def _resolve_gt_camera_id(self) -> str | None:
+        if self._gt_camera_id is not None and self._gt_camera_id.strip():
+            return self._gt_camera_id.strip()
+        if self._config.source.source_type != SourceType.SYNTHETIC:
+            inferred = resolve_camera_id(source_uri=self._config.source.uri)
+            if inferred:
+                return inferred
+        return self._config.camera_id
 
     def run(self) -> RunResult:
         """Run the full pipeline to completion and return structured outputs."""
         latency = LatencyStats()
         all_events: list[ZoneEvent] = []
+        pred_boxes_by_frame: dict[int, list[MOTBox]] = {}
+        processed_frames: list[int] = []
         frames_processed = 0
         last_timestamp_sec = 0.0
 
+        render_enabled = self._config.output.render_video or self._video_writer is not None
+        renderer = self._renderer
+        video_writer = self._video_writer
+        annotated_video_name: str | None = None
+
+        if render_enabled:
+            if renderer is None:
+                renderer = OverlayRenderer(self._config.zones)
+            if video_writer is None:
+                video_out = self._reporter.output_dir / self._config.output.video_filename
+                video_writer = OpenCVVideoWriter(
+                    video_out,
+                    fps=self._source.fps,
+                    codec=self._config.output.video_codec,
+                )
+            annotated_video_name = self._config.output.video_filename
+
         wall_start = time.perf_counter()
+        metrics_payload: dict[str, Any] | None = None
+
         try:
             with self._source as frame_stream:
                 iterator = iter(frame_stream)
@@ -182,9 +226,36 @@ class PipelineRunner:
                     )
                     t_ana = time.perf_counter()
 
+                    if render_enabled and renderer is not None and video_writer is not None:
+                        elapsed_so_far = time.perf_counter() - wall_start
+                        live_fps = (
+                            (frames_processed + 1) / elapsed_so_far if elapsed_so_far > 0 else None
+                        )
+                        annotated = renderer.render(
+                            frame,
+                            tracks,
+                            analytics_result,
+                            live_fps=live_fps,
+                        )
+                        video_writer.write(annotated)
+                    t_ren = time.perf_counter()
+
                     self._reporter.write_events(analytics_result.events)
                     self._reporter.write_tracks_mot(frame.frame_index, tracks)
                     t_rep = time.perf_counter()
+
+                    if self._ground_truth_path is not None:
+                        pred_boxes_by_frame[frame.frame_index] = [
+                            MOTBox(
+                                frame_index=frame.frame_index,
+                                track_id=trk.track_id,
+                                bbox_xyxy=trk.bbox_xyxy,
+                                class_name=trk.class_name,
+                                confidence=trk.confidence,
+                            )
+                            for trk in tracks
+                        ]
+                        processed_frames.append(frame.frame_index)
 
                     all_events.extend(analytics_result.events)
                     frames_processed += 1
@@ -194,7 +265,8 @@ class PipelineRunner:
                     latency.detect_ms.append((t_det - t_src) * 1000.0)
                     latency.track_ms.append((t_trk - t_det) * 1000.0)
                     latency.analytics_ms.append((t_ana - t_trk) * 1000.0)
-                    latency.report_ms.append((t_rep - t_ana) * 1000.0)
+                    latency.render_ms.append((t_ren - t_ana) * 1000.0)
+                    latency.report_ms.append((t_rep - t_ren) * 1000.0)
                     latency.total_ms.append((t_rep - t0) * 1000.0)
 
             flush_events = self._analytics.flush()
@@ -203,6 +275,64 @@ class PipelineRunner:
                 all_events.extend(flush_events)
 
             elapsed_wall = time.perf_counter() - wall_start
+            avg_fps = round(frames_processed / elapsed_wall, 2) if elapsed_wall > 0.0 else 0.0
+            latency_summary = latency.to_summary_dict()
+
+            mot_summary_for_report: dict[str, Any] | None = None
+            if self._ground_truth_path is not None:
+                eval_cfg = self._config.evaluation
+                gt_cam = self._resolve_gt_camera_id()
+                eval_classes = (
+                    {v.strip().lower() for v in eval_cfg.gt_class_mapping.values() if v.strip()}
+                    if eval_cfg.ignore_unmapped_gt_classes and eval_cfg.gt_class_mapping
+                    else None
+                )
+                gt_data = load_ground_truth(
+                    self._ground_truth_path,
+                    camera_id=gt_cam,
+                    source_uri=self._config.source.uri,
+                    gt_class_mapping=eval_cfg.gt_class_mapping,
+                    ignore_unmapped_gt_classes=eval_cfg.ignore_unmapped_gt_classes,
+                    target_classes=self._config.detector.target_classes,
+                    min_box_area_px=eval_cfg.min_box_area_px,
+                )
+                filtered_preds = (
+                    {
+                        f_idx: [b for b in boxes if b.class_name.lower() in eval_classes]
+                        for f_idx, boxes in pred_boxes_by_frame.items()
+                    }
+                    if eval_classes is not None
+                    else pred_boxes_by_frame
+                )
+                mot_result = evaluate_mot(
+                    gt_data.frames,
+                    filtered_preds,
+                    iou_threshold=eval_cfg.iou_threshold,
+                    frame_indices=processed_frames,
+                )
+                mot_dict = mot_result.to_dict()
+                metrics_payload = {
+                    **mot_dict,
+                    "camera_id": gt_data.camera_id or self._config.camera_id,
+                    "ground_truth_path": str(self._ground_truth_path),
+                    "ground_truth_format": gt_data.source_format,
+                    "gt_stats": gt_data.stats,
+                    "avg_fps": avg_fps,
+                    "mean_frame_latency_ms": latency_summary["total_mean_ms"],
+                    "latency_ms": latency_summary,
+                }
+                self._reporter.write_metrics(metrics_payload)
+                mot_summary_for_report = {
+                    "hota": mot_dict["hota"],
+                    "deta": mot_dict["deta"],
+                    "assa": mot_dict["assa"],
+                    "idf1": mot_dict["idf1"],
+                    "mota": mot_dict["mota"],
+                    "idsw": mot_dict["idsw"],
+                    "avg_fps": avg_fps,
+                    "mean_frame_latency_ms": latency_summary["total_mean_ms"],
+                }
+
             dwell_records = self._analytics.get_all_dwell_records()
             summary = self._reporter.finalize(
                 camera_id=self._config.camera_id,
@@ -220,8 +350,12 @@ class PipelineRunner:
                 ground_truth_path=(
                     str(self._ground_truth_path) if self._ground_truth_path is not None else None
                 ),
+                mot_metrics=mot_summary_for_report,
+                annotated_video_filename=annotated_video_name,
             )
         finally:
+            if video_writer is not None:
+                video_writer.close()
             self._reporter.close()
 
         return RunResult(
@@ -229,4 +363,5 @@ class PipelineRunner:
             summary=summary,
             events=all_events,
             dwell_records=dwell_records,
+            metrics=metrics_payload,
         )

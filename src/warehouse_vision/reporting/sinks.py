@@ -50,6 +50,7 @@ class LatencyStats:
     detect_ms: list[float] = field(default_factory=list)
     track_ms: list[float] = field(default_factory=list)
     analytics_ms: list[float] = field(default_factory=list)
+    render_ms: list[float] = field(default_factory=list)
     report_ms: list[float] = field(default_factory=list)
 
     def to_summary_dict(self) -> dict[str, float]:
@@ -68,6 +69,7 @@ class LatencyStats:
             "detect_mean_ms": _mean(self.detect_ms),
             "track_mean_ms": _mean(self.track_ms),
             "analytics_mean_ms": _mean(self.analytics_ms),
+            "render_mean_ms": _mean(self.render_ms),
             "report_mean_ms": _mean(self.report_ms),
         }
 
@@ -149,6 +151,16 @@ class EventReportWriter:
                 f"{trk.width:.2f},{trk.height:.2f},{trk.confidence:.4f},-1,-1,-1\n"
             )
 
+    def write_metrics(self, metrics_payload: dict[str, Any]) -> Path:
+        """Write full MOT evaluation metrics payload to `metrics.json`."""
+        metrics_path = self._output_dir / "metrics.json"
+        metrics_path.write_text(
+            json.dumps(metrics_payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        self._artifacts["metrics_json"] = metrics_path.name
+        return metrics_path
+
     def close(self) -> None:
         """Flush and close all open file handles safely."""
         for handle in (self._jsonl_file, self._csv_file, self._mot_file):
@@ -176,6 +188,8 @@ class EventReportWriter:
         stream_duration_sec: float,
         latency: LatencyStats,
         ground_truth_path: str | None = None,
+        mot_metrics: dict[str, Any] | None = None,
+        annotated_video_filename: str | None = None,
     ) -> dict[str, Any]:
         """Close streaming sinks and write the aggregate `summary.json` report."""
         self.close()
@@ -225,9 +239,13 @@ class EventReportWriter:
 
         avg_fps = round(frames_processed / elapsed_wall_sec, 2) if elapsed_wall_sec > 0.0 else 0.0
 
+        if annotated_video_filename is not None:
+            self._artifacts["annotated_video"] = annotated_video_filename
+
         if self._config.write_summary_json:
             self._artifacts["summary_json"] = "summary.json"
 
+        latency_summary = latency.to_summary_dict()
         summary: dict[str, Any] = {
             "camera_id": camera_id,
             "generated_at_utc": datetime.now(UTC).isoformat(),
@@ -240,7 +258,9 @@ class EventReportWriter:
             "stream_duration_sec": round(stream_duration_sec, 4),
             "elapsed_wall_sec": round(elapsed_wall_sec, 4),
             "avg_fps": avg_fps,
-            "latency_ms": latency.to_summary_dict(),
+            "mean_frame_latency_ms": latency_summary["total_mean_ms"],
+            "latency_ms": latency_summary,
+            "mot_metrics": mot_metrics,
             "total_events": len(self._events),
             "event_counts_by_type": event_counts,
             "zones": zone_summaries,

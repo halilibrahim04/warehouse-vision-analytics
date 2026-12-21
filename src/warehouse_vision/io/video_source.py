@@ -6,8 +6,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from pathlib import Path
-
-import cv2
+from typing import Any
 
 from warehouse_vision.contracts.models import FramePacket, SourceConfig, SourceType
 from warehouse_vision.synthetic.scenarios import SyntheticScenario
@@ -15,8 +14,23 @@ from warehouse_vision.synthetic.scenarios import SyntheticScenario
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
+def _import_cv2() -> Any:
+    try:
+        import cv2
+    except ImportError as exc:
+        raise ImportError(
+            "Reading video files or images requires OpenCV (`opencv-python-headless`)."
+        ) from exc
+    return cv2
+
+
 class BaseFrameSource(ABC):
     """Context-managed iterable frame source yielding `FramePacket` objects."""
+
+    @property
+    def fps(self) -> float:
+        """Estimated or configured source frame rate."""
+        return 15.0
 
     @abstractmethod
     def __iter__(self) -> Iterator[FramePacket]:
@@ -46,6 +60,10 @@ class SyntheticFrameSource(BaseFrameSource):
         self._scenario = scenario
         self._max_frames = max_frames
 
+    @property
+    def fps(self) -> float:
+        return float(self._scenario.fps)
+
     def __iter__(self) -> Iterator[FramePacket]:
         limit = (
             min(len(self._scenario.frames), self._max_frames)
@@ -70,9 +88,15 @@ class OpenCVFrameSource(BaseFrameSource):
     def __init__(self, *, camera_id: str, config: SourceConfig) -> None:
         self._camera_id = camera_id
         self._config = config
-        self._cap: cv2.VideoCapture | None = None
+        self._cap: Any | None = None
+        self._resolved_fps: float = float(config.fps_override or 30.0)
 
-    def _open_capture(self) -> cv2.VideoCapture:
+    @property
+    def fps(self) -> float:
+        return self._resolved_fps
+
+    def _open_capture(self) -> Any:
+        cv2 = _import_cv2()
         cap = cv2.VideoCapture(self._config.uri)
         if not cap.isOpened():
             cap.release()
@@ -85,9 +109,11 @@ class OpenCVFrameSource(BaseFrameSource):
             self._cap = None
 
     def __iter__(self) -> Iterator[FramePacket]:
+        cv2 = _import_cv2()
         self._cap = self._open_capture()
         native_fps = float(self._cap.get(cv2.CAP_PROP_FPS) or 0.0)
         fps = self._config.fps_override or (native_fps if native_fps > 0.0 else 30.0)
+        self._resolved_fps = float(fps)
         frame_index = 0
         reconnects_used = 0
 
@@ -133,6 +159,10 @@ class ImageSequenceFrameSource(BaseFrameSource):
         self._config = config
         self._root = Path(config.uri)
 
+    @property
+    def fps(self) -> float:
+        return float(self._config.fps_override or 30.0)
+
     def __iter__(self) -> Iterator[FramePacket]:
         if not self._root.is_dir():
             raise FileNotFoundError(f"Image sequence directory not found: {self._root}")
@@ -150,6 +180,7 @@ class ImageSequenceFrameSource(BaseFrameSource):
             else len(image_paths)
         )
 
+        cv2 = _import_cv2()
         for frame_index in range(limit):
             img_path = image_paths[frame_index]
             frame_bgr = cv2.imread(str(img_path))
