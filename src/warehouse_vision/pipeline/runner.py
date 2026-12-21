@@ -63,9 +63,16 @@ def apply_runtime_overrides(
     output_dir: str | Path | None = None,
     tracker_type: TrackerType | None = None,
     max_frames: int | None = None,
+    warmup_frames: int | None = None,
     render_video: bool | None = None,
+    detector_model_path: str | None = None,
+    detector_imgsz: int | None = None,
+    detector_conf_threshold: float | None = None,
+    tracker_with_reid: bool | None = None,
+    tracker_buffer: int | None = None,
+    tracker_match_thresh: float | None = None,
 ) -> PipelineConfig:
-    """Return a copy of `PipelineConfig` with CLI runtime overrides applied cleanly."""
+    """Return a copy of `PipelineConfig` with CLI/benchmark runtime overrides applied cleanly."""
     source_updates: dict[str, Any] = {}
     if source_uri is not None:
         source_updates["uri"] = source_uri
@@ -76,10 +83,22 @@ def apply_runtime_overrides(
     detector_updates: dict[str, Any] = {}
     if device is not None:
         detector_updates["device"] = device
+    if detector_model_path is not None:
+        detector_updates["model_path"] = detector_model_path
+    if detector_imgsz is not None:
+        detector_updates["imgsz"] = detector_imgsz
+    if detector_conf_threshold is not None:
+        detector_updates["confidence_threshold"] = detector_conf_threshold
 
     tracker_updates: dict[str, Any] = {}
     if tracker_type is not None:
         tracker_updates["tracker_type"] = tracker_type
+    if tracker_with_reid is not None:
+        tracker_updates["with_reid"] = tracker_with_reid
+    if tracker_buffer is not None:
+        tracker_updates["track_buffer"] = tracker_buffer
+    if tracker_match_thresh is not None:
+        tracker_updates["match_thresh"] = tracker_match_thresh
 
     output_updates: dict[str, Any] = {}
     if output_dir is not None:
@@ -103,6 +122,8 @@ def apply_runtime_overrides(
     }
     if camera_id is not None and camera_id.strip():
         top_updates["camera_id"] = camera_id.strip()
+    if warmup_frames is not None:
+        top_updates["warmup_frames"] = warmup_frames
 
     return config.model_copy(update=top_updates)
 
@@ -276,7 +297,8 @@ class PipelineRunner:
 
             elapsed_wall = time.perf_counter() - wall_start
             avg_fps = round(frames_processed / elapsed_wall, 2) if elapsed_wall > 0.0 else 0.0
-            latency_summary = latency.to_summary_dict()
+            warmup = self._config.warmup_frames
+            latency_summary = latency.to_summary_dict(warmup_frames=warmup)
 
             mot_summary_for_report: dict[str, Any] | None = None
             if self._ground_truth_path is not None:
@@ -319,6 +341,12 @@ class PipelineRunner:
                     "gt_stats": gt_data.stats,
                     "avg_fps": avg_fps,
                     "mean_frame_latency_ms": latency_summary["total_mean_ms"],
+                    "warmup_frames": warmup,
+                    "warmup_frames_excluded": latency_summary["warmup_frames_excluded"],
+                    "steady_avg_fps": latency_summary["steady_avg_fps"],
+                    "steady_mean_frame_latency_ms": latency_summary["steady_mean_ms"],
+                    "steady_p50_ms": latency_summary["steady_p50_ms"],
+                    "steady_p95_ms": latency_summary["steady_p95_ms"],
                     "latency_ms": latency_summary,
                 }
                 self._reporter.write_metrics(metrics_payload)
@@ -329,8 +357,14 @@ class PipelineRunner:
                     "idf1": mot_dict["idf1"],
                     "mota": mot_dict["mota"],
                     "idsw": mot_dict["idsw"],
+                    "precision": mot_dict["precision"],
+                    "recall": mot_dict["recall"],
                     "avg_fps": avg_fps,
                     "mean_frame_latency_ms": latency_summary["total_mean_ms"],
+                    "steady_avg_fps": latency_summary["steady_avg_fps"],
+                    "steady_mean_frame_latency_ms": latency_summary["steady_mean_ms"],
+                    "steady_p50_ms": latency_summary["steady_p50_ms"],
+                    "steady_p95_ms": latency_summary["steady_p95_ms"],
                 }
 
             dwell_records = self._analytics.get_all_dwell_records()
@@ -347,6 +381,7 @@ class PipelineRunner:
                 elapsed_wall_sec=elapsed_wall,
                 stream_duration_sec=last_timestamp_sec,
                 latency=latency,
+                warmup_frames=warmup,
                 ground_truth_path=(
                     str(self._ground_truth_path) if self._ground_truth_path is not None else None
                 ),

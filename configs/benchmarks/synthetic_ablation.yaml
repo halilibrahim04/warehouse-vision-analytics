@@ -1,0 +1,37 @@
+name: synthetic_cpu_ablation
+description: "GPU-free local CPU synthetic benchmark verifying headless sweep reporting."
+headless: true
+warmup_frames: 5
+max_frames: 40
+skip_missing_scenes: false
+sort_by: steady_avg_fps
+output_dir: "${OUTPUT_ROOT:-outputs}/benchmarks/synthetic_cpu_ablation"
+
+scenes:
+  - name: Synthetic_Warehouse
+    base_config: configs/synthetic_demo.yaml
+    source: warehouse_mixed_demo
+    camera_id: Camera_0000
+    enabled: true
+
+experiments:
+  - name: iou_c25_buf30
+    imgsz: 640
+    conf_threshold: 0.25
+    tracker_type: iou
+    use_reid: false
+    track_buffer: 30
+
+  - name: iou_c15_buf45
+    imgsz: 640
+    conf_threshold: 0.15
+    tracker_type: iou
+    use_reid: false
+    track_buffer: 45
+
+  - name: mock_baseline
+    imgsz: 640
+    conf_threshold: 0.25
+    tracker_type: mock
+    use_reid: false
+    track_buffer: 30

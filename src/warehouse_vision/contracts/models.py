@@ -53,6 +53,13 @@ class DwellState(StrEnum):
     EXITED = "EXITED"
 
 
+class ExitReason(StrEnum):
+    """Reason a dwell session transitioned to `EXITED`."""
+
+    NORMAL = "normal"
+    END_OF_STREAM = "end_of_stream"
+
+
 class SourceType(StrEnum):
     """Input stream sources supported by the frame reader layer."""
 
@@ -297,6 +304,7 @@ class DwellRecord(BaseModel):
     last_seen_time_sec: float = Field(ge=0.0)
     exit_frame: int | None = Field(default=None, ge=0)
     exit_time_sec: float | None = Field(default=None, ge=0.0)
+    exit_reason: ExitReason | None = None
     active_dwell_sec: float = Field(ge=0.0)
     total_dwell_sec: float = Field(ge=0.0)
     grace_recovery_count: int = Field(default=0, ge=0)
@@ -317,6 +325,8 @@ class DwellRecord(BaseModel):
             self.exit_frame is None or self.exit_time_sec is None
         ):
             raise ValueError("EXITED DwellRecord requires both exit_frame and exit_time_sec")
+        if self.state != DwellState.EXITED and self.exit_reason is not None:
+            raise ValueError("exit_reason can only be set when state is EXITED")
         if self.violation_time_sec is not None and self.violation_time_sec < self.entry_time_sec:
             raise ValueError("violation_time_sec must be >= entry_time_sec")
         return self
@@ -421,6 +431,7 @@ class PipelineConfig(BaseModel):
 
     camera_id: str = Field(min_length=1)
     description: str = ""
+    warmup_frames: int = Field(default=5, ge=0)
     source: SourceConfig
     detector: DetectorConfig = Field(default_factory=DetectorConfig)
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)

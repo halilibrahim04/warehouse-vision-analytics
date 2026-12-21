@@ -27,7 +27,7 @@ dev = [
 # stack is preserved when running `pip install -e ".[vision]"`.
 vision = [
     "ultralytics>=8.3",
-    "boxmot>=11.0",
+    "boxmot>=26.0,<27.0",
     "lap>=0.5.12",
 ]
 

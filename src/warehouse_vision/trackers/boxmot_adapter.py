@@ -1,10 +1,13 @@
-"""Lazy-imported BoxMOT adapter supporting ByteTrack and BoT-SORT behind `BaseTracker`."""
+"""Lazy-imported BoxMOT 26.x adapter supporting ByteTrack and BoT-SORT behind `BaseTracker`."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import dataclasses
+import importlib
+import sys
+import typing
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -26,8 +29,314 @@ class _TrackMeta:
     last_center: tuple[float, float] | None = None
 
 
+@dataclass(frozen=True)
+class _BoxMOTSymbols:
+    byte_track_cls: type[Any]
+    byte_track_config_cls: type[Any]
+    bot_sort_cls: type[Any]
+    bot_sort_config_cls: type[Any]
+    reid_config_cls: type[Any]
+
+
+def _find_class_in_type_hints(target_cls: type[Any], class_name: str) -> type[Any] | None:
+    try:
+        hints = typing.get_type_hints(target_cls.__init__)
+    except Exception:
+        return None
+
+    for hint in hints.values():
+        if isinstance(hint, type) and hint.__name__ == class_name:
+            return hint
+        for arg in typing.get_args(hint):
+            if isinstance(arg, type) and arg.__name__ == class_name:
+                return arg
+    return None
+
+
+def _resolve_boxmot_class(
+    boxmot_mod: Any,
+    class_name: str,
+    *,
+    owner_cls: type[Any] | None = None,
+    candidate_modules: tuple[str, ...] = (),
+) -> type[Any]:
+    direct = getattr(boxmot_mod, class_name, None)
+    if isinstance(direct, type):
+        return direct
+
+    if owner_cls is not None:
+        owner_mod = sys.modules.get(owner_cls.__module__)
+        if owner_mod is not None:
+            found = getattr(owner_mod, class_name, None)
+            if isinstance(found, type):
+                return found
+        hinted = _find_class_in_type_hints(owner_cls, class_name)
+        if hinted is not None:
+            return hinted
+
+    for mod_name in candidate_modules:
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        found = getattr(mod, class_name, None)
+        if isinstance(found, type):
+            return found
+
+    raise ImportError(
+        f"Could not locate '{class_name}' in installed `boxmot` package. "
+        'Ensure BoxMOT 26.x is installed via `pip install -e ".[vision]"`.'
+    )
+
+
+def _import_boxmot_symbols() -> _BoxMOTSymbols:
+    try:
+        import boxmot
+    except ImportError as exc:
+        raise ImportError(
+            "BoxMOT trackers require optional [vision] dependencies (`boxmot>=26.0,<27.0`). "
+            'Install them in your GPU environment via `pip install -e ".[vision]"` '
+            "or switch `tracker.tracker_type` to `iou` / `mock` for local CPU execution."
+        ) from exc
+
+    byte_track_cls = _resolve_boxmot_class(
+        boxmot,
+        "ByteTrack",
+        candidate_modules=("boxmot.trackers.bytetrack.bytetrack", "boxmot.trackers.bytetrack"),
+    )
+    bot_sort_cls = _resolve_boxmot_class(
+        boxmot,
+        "BotSort",
+        candidate_modules=("boxmot.trackers.botsort.botsort", "boxmot.trackers.botsort"),
+    )
+    byte_track_config_cls = _resolve_boxmot_class(
+        boxmot,
+        "ByteTrackConfig",
+        owner_cls=byte_track_cls,
+        candidate_modules=(
+            "boxmot.trackers.bytetrack.bytetrack",
+            "boxmot.trackers.bytetrack",
+            "boxmot.configs",
+            "boxmot.trackers.configs",
+        ),
+    )
+    bot_sort_config_cls = _resolve_boxmot_class(
+        boxmot,
+        "BotSortConfig",
+        owner_cls=bot_sort_cls,
+        candidate_modules=(
+            "boxmot.trackers.botsort.botsort",
+            "boxmot.trackers.botsort",
+            "boxmot.configs",
+            "boxmot.trackers.configs",
+        ),
+    )
+    reid_config_cls = _resolve_boxmot_class(
+        boxmot,
+        "ReIDConfig",
+        owner_cls=bot_sort_cls,
+        candidate_modules=(
+            "boxmot.appearance",
+            "boxmot.appearance.reid",
+            "boxmot.appearance.config",
+            "boxmot.reid",
+            "boxmot.configs",
+        ),
+    )
+    return _BoxMOTSymbols(
+        byte_track_cls=byte_track_cls,
+        byte_track_config_cls=byte_track_config_cls,
+        bot_sort_cls=bot_sort_cls,
+        bot_sort_config_cls=bot_sort_config_cls,
+        reid_config_cls=reid_config_cls,
+    )
+
+
+def _valid_dataclass_fields(config_cls: type[Any]) -> set[str]:
+    if dataclasses.is_dataclass(config_cls):
+        return {f.name for f in dataclasses.fields(config_cls)}
+    annotations = getattr(config_cls, "__annotations__", None)
+    if isinstance(annotations, Mapping):
+        return set(annotations.keys())
+    return set()
+
+
+def _filter_kwargs_for_config(
+    config_cls: type[Any],
+    params: Mapping[str, Any],
+) -> dict[str, Any]:
+    valid_fields = _valid_dataclass_fields(config_cls)
+    if not valid_fields:
+        return dict(params)
+    return {key: val for key, val in params.items() if key in valid_fields}
+
+
+def _to_numpy(value: Any) -> np.ndarray:
+    if hasattr(value, "cpu"):
+        value = value.cpu()
+    if hasattr(value, "numpy"):
+        value = value.numpy()
+    return np.asarray(value, dtype=np.float64)
+
+
+def _extract_track_rows(
+    raw_tracks: Any,
+) -> list[tuple[float, float, float, float, int, float, int]]:
+    """Normalize BoxMOT classic ndarray `(N, 7/8)` or v26 TrackResults objects into flat rows."""
+    if raw_tracks is None:
+        return []
+
+    # 1. BoxMOT v26 TrackResults container exposing vectorized attributes (xyxy, id, conf, cls)
+    if hasattr(raw_tracks, "xyxy"):
+        xyxy = _to_numpy(raw_tracks.xyxy)
+        if xyxy.size == 0:
+            return []
+        if xyxy.ndim == 1:
+            xyxy = xyxy.reshape(1, -1)
+
+        count = xyxy.shape[0]
+        raw_ids = None
+        for attr in ("id", "track_id", "ids", "track_ids"):
+            if hasattr(raw_tracks, attr) and getattr(raw_tracks, attr) is not None:
+                raw_ids = _to_numpy(getattr(raw_tracks, attr)).reshape(-1)
+                break
+        if raw_ids is None:
+            return []
+
+        raw_confs: np.ndarray | None = None
+        for attr in ("conf", "confidence", "confs", "scores", "score"):
+            if hasattr(raw_tracks, attr) and getattr(raw_tracks, attr) is not None:
+                raw_confs = _to_numpy(getattr(raw_tracks, attr)).reshape(-1)
+                break
+        if raw_confs is None:
+            raw_confs = np.ones(count, dtype=np.float64)
+
+        raw_cls: np.ndarray | None = None
+        for attr in ("cls", "class_id", "classes", "class_ids"):
+            if hasattr(raw_tracks, attr) and getattr(raw_tracks, attr) is not None:
+                raw_cls = _to_numpy(getattr(raw_tracks, attr)).reshape(-1)
+                break
+        if raw_cls is None:
+            raw_cls = np.zeros(count, dtype=np.float64)
+
+        rows: list[tuple[float, float, float, float, int, float, int]] = []
+        for idx in range(count):
+            if xyxy.shape[1] < 4:
+                continue
+            rows.append(
+                (
+                    float(xyxy[idx, 0]),
+                    float(xyxy[idx, 1]),
+                    float(xyxy[idx, 2]),
+                    float(xyxy[idx, 3]),
+                    int(raw_ids[idx]),
+                    float(raw_confs[idx]),
+                    int(raw_cls[idx]),
+                )
+            )
+        return rows
+
+    # 2. Container exposing `.to_numpy()`, `.numpy()`, `.as_array()`, `.boxes`, or `.tracks`
+    for method_name in ("to_numpy", "as_array", "numpy"):
+        method = getattr(raw_tracks, method_name, None)
+        if callable(method) and not isinstance(raw_tracks, np.ndarray):
+            return _extract_track_rows(method())
+
+    for attr_name in ("tracks", "boxes", "detections"):
+        nested = getattr(raw_tracks, attr_name, None)
+        if nested is not None and nested is not raw_tracks:
+            return _extract_track_rows(nested)
+
+    # 3. Classic NumPy ndarray `(N, 7/8)` or 1D `(7/8,)`
+    if isinstance(raw_tracks, np.ndarray):
+        if raw_tracks.size == 0:
+            return []
+        arr = np.asarray(raw_tracks, dtype=np.float64)
+        if arr.ndim == 1:
+            arr = arr.reshape(1, -1)
+        rows = []
+        for row in arr:
+            if len(row) < 7:
+                continue
+            rows.append(
+                (
+                    float(row[0]),
+                    float(row[1]),
+                    float(row[2]),
+                    float(row[3]),
+                    int(row[4]),
+                    float(row[5]),
+                    int(row[6]),
+                )
+            )
+        return rows
+
+    # 4. Iterable of per-track objects or numeric rows
+    if isinstance(raw_tracks, Iterable):
+        items = list(raw_tracks)
+        if not items:
+            return []
+        first = items[0]
+        if any(hasattr(first, attr) for attr in ("xyxy", "bbox", "tlbr")):
+            rows = []
+            for item in items:
+                coords_attr = next(
+                    (
+                        getattr(item, attr)
+                        for attr in ("xyxy", "bbox", "tlbr")
+                        if getattr(item, attr, None) is not None
+                    ),
+                    None,
+                )
+                id_val = next(
+                    (
+                        getattr(item, attr)
+                        for attr in ("track_id", "id")
+                        if getattr(item, attr, None) is not None
+                    ),
+                    None,
+                )
+                if coords_attr is None or id_val is None:
+                    continue
+                coords = _to_numpy(coords_attr).reshape(-1)
+                if len(coords) < 4:
+                    continue
+                conf_val = next(
+                    (
+                        getattr(item, attr)
+                        for attr in ("conf", "confidence", "score")
+                        if getattr(item, attr, None) is not None
+                    ),
+                    1.0,
+                )
+                cls_val = next(
+                    (
+                        getattr(item, attr)
+                        for attr in ("cls", "class_id", "label")
+                        if getattr(item, attr, None) is not None
+                    ),
+                    0,
+                )
+                rows.append(
+                    (
+                        float(coords[0]),
+                        float(coords[1]),
+                        float(coords[2]),
+                        float(coords[3]),
+                        int(id_val),
+                        float(conf_val),
+                        int(cls_val),
+                    )
+                )
+            return rows
+
+        return _extract_track_rows(np.asarray(items, dtype=np.float64))
+
+    return []
+
+
 class BoxMOTTrackerAdapter(BaseTracker):
-    """Decoupled adapter around `boxmot.ByteTrack` and `boxmot.BotSort` with lazy imports.
+    """Decoupled adapter around BoxMOT 26.x `ByteTrack` and `BotSort` with lazy imports.
 
     Heavy `[vision]` dependencies (`boxmot`, `torch`) are only imported when the tracker
     is actually initialized for inference, keeping local CPU `.venv` lightweight.
@@ -40,6 +349,7 @@ class BoxMOTTrackerAdapter(BaseTracker):
         class_mapping: dict[int, str],
         device: str = "cpu",
         backend_factory: Callable[[TrackerConfig, str], Any] | None = None,
+        symbols_loader: Callable[[], _BoxMOTSymbols] | None = None,
     ) -> None:
         if config.tracker_type not in (TrackerType.BYTETRACK, TrackerType.BOTSORT):
             raise ValueError(
@@ -49,6 +359,7 @@ class BoxMOTTrackerAdapter(BaseTracker):
         self._class_mapping = dict(class_mapping)
         self._device = device
         self._backend_factory = backend_factory
+        self._symbols_loader = symbols_loader
         self._backend: Any | None = None
         self._meta: dict[int, _TrackMeta] = {}
 
@@ -58,45 +369,63 @@ class BoxMOTTrackerAdapter(BaseTracker):
         try:
             import torch
 
-            return "0" if torch.cuda.is_available() else "cpu"
+            return "cuda" if torch.cuda.is_available() else "cpu"
         except ImportError:
             return "cpu"
 
     def _build_default_backend(self) -> Any:
-        try:
-            from boxmot import BotSort, ByteTrack
-        except ImportError as exc:
-            raise ImportError(
-                f"Tracker '{self._config.tracker_type}' requires optional [vision] dependencies "
-                '(`boxmot`). Install them in your GPU environment via `pip install -e ".[vision]"` '
-                "or switch `tracker.tracker_type` to `iou` / `mock` for local CPU execution."
-            ) from exc
-
-        cfg = self._config
-        if cfg.tracker_type == TrackerType.BYTETRACK:
-            return ByteTrack(
-                track_thresh=cfg.track_high_thresh,
-                match_thresh=cfg.match_thresh,
-                track_buffer=cfg.track_buffer,
-                **cfg.extra_params,
-            )
-
-        reid_weights = Path(cfg.reid_weights) if cfg.reid_weights else Path("osnet_x0_25_msmt17.pt")
-        resolved_device = self._resolve_device()
-        half = resolved_device not in ("cpu", "mps")
-        return BotSort(
-            reid_weights=reid_weights,
-            device=resolved_device,
-            half=half,
-            track_high_thresh=cfg.track_high_thresh,
-            track_low_thresh=cfg.track_low_thresh,
-            new_track_thresh=cfg.new_track_thresh,
-            track_buffer=cfg.track_buffer,
-            match_thresh=cfg.match_thresh,
-            cmc_method=cfg.cmc_method,
-            with_reid=cfg.with_reid,
-            **cfg.extra_params,
+        symbols = (
+            self._symbols_loader() if self._symbols_loader is not None else _import_boxmot_symbols()
         )
+        cfg = self._config
+        extra = dict(cfg.extra_params)
+
+        if cfg.tracker_type == TrackerType.BYTETRACK:
+            raw_bt_params: dict[str, Any] = {
+                "track_thresh": cfg.track_high_thresh,
+                "min_conf": cfg.track_low_thresh,
+                "match_thresh": cfg.match_thresh,
+                "max_lost_frames": cfg.track_buffer,
+                **extra,
+            }
+            bt_kwargs = _filter_kwargs_for_config(symbols.byte_track_config_cls, raw_bt_params)
+            bt_config = symbols.byte_track_config_cls(**bt_kwargs)
+            return symbols.byte_track_cls(config=bt_config)
+
+        # BoT-SORT (BoxMOT 26.x)
+        reid_overrides = extra.pop("reid", None)
+        raw_bs_params: dict[str, Any] = {
+            "track_high_thresh": cfg.track_high_thresh,
+            "track_low_thresh": cfg.track_low_thresh,
+            "new_track_thresh": (
+                cfg.new_track_thresh if cfg.new_track_thresh is not None else cfg.track_high_thresh
+            ),
+            "match_thresh": cfg.match_thresh,
+            "max_lost_frames": cfg.track_buffer,
+            "use_embeddings": bool(cfg.with_reid),
+            **extra,
+        }
+        bs_kwargs = _filter_kwargs_for_config(symbols.bot_sort_config_cls, raw_bs_params)
+        bs_config = symbols.bot_sort_config_cls(**bs_kwargs)
+
+        reid_config: Any | None = None
+        if cfg.with_reid:
+            resolved_device = self._resolve_device()
+            use_half = resolved_device not in ("cpu", "mps")
+            raw_reid_params: dict[str, Any] = {
+                "device": resolved_device,
+                "precision": "fp16" if use_half else "fp32",
+                "allow_download": True,
+            }
+            if cfg.reid_weights:
+                raw_reid_params["model"] = str(cfg.reid_weights)
+            if isinstance(reid_overrides, Mapping):
+                raw_reid_params.update(reid_overrides)
+
+            reid_kwargs = _filter_kwargs_for_config(symbols.reid_config_cls, raw_reid_params)
+            reid_config = symbols.reid_config_cls(**reid_kwargs)
+
+        return symbols.bot_sort_cls(config=bs_config, reid=reid_config)
 
     def _ensure_backend(self) -> Any:
         if self._backend is None:
@@ -142,23 +471,15 @@ class BoxMOTTrackerAdapter(BaseTracker):
             frame_img = np.zeros((frame.height, frame.width, 3), dtype=np.uint8)
 
         raw_tracks = backend.update(dets_np, frame_img)
-        if raw_tracks is None or len(raw_tracks) == 0:
+        parsed_rows = _extract_track_rows(raw_tracks)
+        if not parsed_rows:
             return []
 
-        raw_arr = np.asarray(raw_tracks, dtype=np.float64)
-        if raw_arr.ndim == 1:
-            raw_arr = raw_arr.reshape(1, -1)
-
         tracks: list[Track] = []
-        for row in raw_arr:
-            if len(row) < 7:
-                continue
-            x1, y1, x2, y2 = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+        for x1, y1, x2, y2, track_id, raw_conf, cls_id in parsed_rows:
             if x2 <= x1 or y2 <= y1:
                 continue
-            track_id = int(row[4])
-            conf = float(np.clip(row[5], 0.0, 1.0))
-            cls_id = int(row[6])
+            conf = float(np.clip(raw_conf, 0.0, 1.0))
             class_name = self._class_mapping.get(cls_id, f"class_{cls_id}")
 
             meta = self._meta.setdefault(track_id, _TrackMeta())

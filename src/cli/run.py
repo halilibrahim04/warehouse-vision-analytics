@@ -57,6 +57,12 @@ def main(
         min=1,
         help="Optional cap on the number of frames processed.",
     ),
+    warmup_frames: int | None = typer.Option(
+        None,
+        "--warmup-frames",
+        min=0,
+        help="Number of initial warmup frames excluded from steady-state FPS/latency stats.",
+    ),
     ground_truth: Path | None = typer.Option(  # noqa: B008
         None,
         "--ground-truth",
@@ -79,6 +85,7 @@ def main(
             out=out,
             tracker=tracker,
             max_frames=max_frames,
+            warmup_frames=warmup_frames,
             ground_truth=ground_truth,
             render_video=render_video,
         )

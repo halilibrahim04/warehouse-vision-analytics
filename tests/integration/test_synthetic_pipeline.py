@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from src.cli.benchmark import benchmark_app
 from src.cli.run import run_app
 from typer.testing import CliRunner
 
@@ -53,11 +54,17 @@ def _assert_expected_synthetic_outputs(out_dir: Path) -> None:
     assert summary["frames_processed"] == 150
     assert summary["total_events"] == len(parsed_events)
     assert summary["avg_fps"] > 0.0
+    assert summary["steady_avg_fps"] > 0.0
+    assert summary["warmup_frames_excluded"] == 5
+    assert summary["steady_p50_ms"] >= 0.0
+    assert summary["steady_p95_ms"] >= 0.0
     assert summary["latency_ms"]["p95_ms"] >= 0.0
 
     safety = summary["zones"]["safety_forklift_lane"]
     assert safety["entries"] == 2
     assert safety["exits"] == 2
+    assert safety["normal_exits"] == 2
+    assert safety["end_of_stream_exits"] == 0
     assert safety["violations"] == 2
     assert safety["sessions_count"] == 2
     assert safety["grace_recoveries_total"] == 1
@@ -175,6 +182,10 @@ class TestSyntheticEndToEndPipeline:
         assert metrics["hota"] == 1.0
         assert metrics["idf1"] == 1.0
         assert metrics["idsw"] == 0
+        assert metrics["steady_avg_fps"] > 0.0
+        assert metrics["steady_mean_frame_latency_ms"] >= 0.0
+        assert metrics["steady_p50_ms"] >= 0.0
+        assert metrics["steady_p95_ms"] >= 0.0
         assert metrics["gt_stats"]["skipped_unmapped_class"] > 0
 
         summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
@@ -182,6 +193,9 @@ class TestSyntheticEndToEndPipeline:
         assert summary["mot_metrics"]["hota"] == 1.0
         assert summary["mot_metrics"]["idf1"] == 1.0
         assert summary["mot_metrics"]["idsw"] == 0
+        assert summary["mot_metrics"]["steady_avg_fps"] > 0.0
+        # 30-frame clip truncates open sessions -> recorded as end_of_stream
+        assert any(rec["exit_reason"] == "end_of_stream" for rec in summary["dwell_records"])
         assert summary["artifacts"]["metrics_json"] == "metrics.json"
         assert summary["artifacts"]["annotated_video"] == "synthetic_annotated.mp4"
 
@@ -267,3 +281,67 @@ class TestSyntheticEndToEndPipeline:
         runner = CliRunner()
         assert runner.invoke(app, ["run", "--config", str(bad_cfg)]).exit_code == 1
         assert runner.invoke(run_app, ["--config", str(bad_cfg)]).exit_code == 1
+
+    def test_benchmark_cli_entrypoints_and_subprocess(self, tmp_path: Path) -> None:
+        sweep_yaml = REPO_ROOT / "configs" / "benchmarks" / "synthetic_ablation.yaml"
+        runner = CliRunner()
+
+        out_pkg = tmp_path / "bench_pkg"
+        res_pkg = runner.invoke(
+            app,
+            [
+                "benchmark",
+                "--sweep-config",
+                str(sweep_yaml),
+                "--device",
+                "cpu",
+                "--out",
+                str(out_pkg),
+                "--max-frames",
+                "25",
+            ],
+        )
+        assert res_pkg.exit_code == 0, res_pkg.output
+        assert (out_pkg / "benchmark_results.json").is_file()
+        assert (out_pkg / "benchmark_results.csv").is_file()
+        assert (out_pkg / "benchmark_report.md").is_file()
+
+        out_compat = tmp_path / "bench_compat"
+        res_compat = runner.invoke(
+            benchmark_app,
+            [
+                "--sweep-config",
+                str(sweep_yaml),
+                "--device",
+                "cpu",
+                "--out",
+                str(out_compat),
+                "--max-frames",
+                "25",
+            ],
+        )
+        assert res_compat.exit_code == 0, res_compat.output
+        assert (out_compat / "benchmark_report.md").is_file()
+
+        out_sub = tmp_path / "bench_sub"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "src.cli.benchmark",
+                "--sweep-config",
+                str(sweep_yaml),
+                "--device",
+                "cpu",
+                "--out",
+                str(out_sub),
+                "--max-frames",
+                "20",
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr + proc.stdout
+        assert (out_sub / "benchmark_report.md").is_file()
