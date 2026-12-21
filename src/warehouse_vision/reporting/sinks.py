@@ -206,6 +206,7 @@ class EventReportWriter:
         warmup_frames: int = 5,
         ground_truth_path: str | None = None,
         mot_metrics: dict[str, Any] | None = None,
+        proximity_summary: dict[str, dict[str, Any]] | None = None,
         annotated_video_filename: str | None = None,
     ) -> dict[str, Any]:
         """Close streaming sinks and write the aggregate `summary.json` report."""
@@ -292,6 +293,7 @@ class EventReportWriter:
             "total_events": len(self._events),
             "event_counts_by_type": event_counts,
             "zones": zone_summaries,
+            "proximity_rules": proximity_summary or {},
             "dwell_records": [rec.model_dump(mode="json") for rec in dwell_records],
             "artifacts": dict(self._artifacts),
         }

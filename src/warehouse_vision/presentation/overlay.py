@@ -233,7 +233,32 @@ class OverlayRenderer:
             ax, ay = track.bottom_center
             cv2.circle(canvas, (int(round(ax)), int(round(ay))), 4, box_color, -1)
 
-        # 3. Draw HUD bar and active safety violation banner.
+        # 2b. Draw proximity warning lines and distance labels between person and equipment.
+        triggered_proximity = [alert for alert in analytics.proximity_alerts if alert.triggered]
+        for alert in triggered_proximity:
+            p1 = (int(round(alert.person_anchor_xy[0])), int(round(alert.person_anchor_xy[1])))
+            p2 = (
+                int(round(alert.equipment_anchor_xy[0])),
+                int(round(alert.equipment_anchor_xy[1])),
+            )
+            cv2.line(canvas, p1, p2, self._style.violation_color_bgr, 3, cv2.LINE_AA)
+            cv2.circle(canvas, p1, 6, self._style.violation_color_bgr, -1)
+            cv2.circle(canvas, p2, 6, self._style.violation_color_bgr, -1)
+            mid_x = int((p1[0] + p2[0]) / 2)
+            mid_y = int((p1[1] + p2[1]) / 2)
+            if alert.distance_unit == "px":
+                dist_label = f"NEAR MISS {alert.distance_value:.0f}px"
+            else:
+                dist_label = f"NEAR MISS {alert.distance_value:.2f}{alert.distance_unit}"
+            self._draw_label_box(
+                cv2,
+                canvas,
+                dist_label,
+                (mid_x, mid_y - 6),
+                self._style.violation_color_bgr,
+            )
+
+        # 3. Draw HUD bar and active safety violation / proximity alert banners.
         fps_str = f" | FPS: {live_fps:.1f}" if live_fps is not None else ""
         hud_text = (
             f"CAM: {frame.camera_id} | Frame: {frame.frame_index} | "
@@ -241,6 +266,7 @@ class OverlayRenderer:
         )
         self._draw_label_box(cv2, canvas, hud_text, (10, 26), self._style.hud_bg_bgr)
 
+        banner_y = 56
         if violating_zones:
             alert_zones = ", ".join(sorted(violating_zones))
             alert_text = f"SAFETY VIOLATION ACTIVE: {alert_zones}"
@@ -248,7 +274,19 @@ class OverlayRenderer:
                 cv2,
                 canvas,
                 alert_text,
-                (10, 56),
+                (10, banner_y),
+                self._style.violation_color_bgr,
+                font_scale=0.65,
+            )
+            banner_y += 30
+
+        if triggered_proximity:
+            prox_text = f"PROXIMITY WARNING ACTIVE ({len(triggered_proximity)} pair)"
+            self._draw_label_box(
+                cv2,
+                canvas,
+                prox_text,
+                (10, banner_y),
                 self._style.violation_color_bgr,
                 font_scale=0.65,
             )

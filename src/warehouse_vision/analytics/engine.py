@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
+
+import numpy as np
 
 from warehouse_vision.analytics.counting import LineCounter, LineCountSummary
 from warehouse_vision.analytics.dwell import DwellStateMachine
+from warehouse_vision.analytics.proximity import ActiveProximityAlert, ProximityMonitor
 from warehouse_vision.contracts.models import (
     DwellRecord,
+    ProximityRuleConfig,
     Track,
     ZoneConfig,
     ZoneEvent,
@@ -27,12 +32,21 @@ class FrameAnalyticsResult:
     active_dwell_records: list[DwellRecord]
     zone_occupancy: dict[str, int]
     line_counts: dict[str, LineCountSummary]
+    proximity_alerts: list[ActiveProximityAlert] = field(default_factory=list)
 
 
 class AnalyticsEngine:
     """Decoupled analytics orchestrator with zero video/ML backend dependencies."""
 
-    def __init__(self, camera_id: str, zones: list[ZoneConfig]) -> None:
+    def __init__(
+        self,
+        camera_id: str,
+        zones: list[ZoneConfig],
+        *,
+        proximity_rules: list[ProximityRuleConfig] | None = None,
+        homography: np.ndarray | None = None,
+        scale_factor: float = 1.0,
+    ) -> None:
         self._camera_id = camera_id
         self._zones = [zone for zone in zones if zone.enabled]
         self._roi_engine = ROIEngine(self._zones)
@@ -41,6 +55,12 @@ class AnalyticsEngine:
             zone.zone_id for zone in self._zones if zone.zone_type == ZoneType.COUNTING_LINE
         ]
         self._line_counter = LineCounter(camera_id=camera_id, line_zone_ids=line_zone_ids)
+        self._proximity_monitor = ProximityMonitor(
+            camera_id=camera_id,
+            rules=proximity_rules or [],
+            homography=homography,
+            scale_factor=scale_factor,
+        )
 
     @property
     def zones(self) -> list[ZoneConfig]:
@@ -50,6 +70,7 @@ class AnalyticsEngine:
         """Reset all stateful analytics components."""
         self._dwell_machine.reset()
         self._line_counter.reset()
+        self._proximity_monitor.reset()
 
     def process_frame(
         self,
@@ -88,13 +109,23 @@ class AnalyticsEngine:
             wall_time_utc=now_utc,
         )
 
+        proximity_events, proximity_alerts = self._proximity_monitor.update(
+            frame_index=frame_index,
+            timestamp_sec=timestamp_sec,
+            frame_width=frame_width,
+            frame_height=frame_height,
+            tracks=tracks,
+            wall_time_utc=now_utc,
+        )
+
         return FrameAnalyticsResult(
             frame_index=frame_index,
             timestamp_sec=timestamp_sec,
-            events=[*dwell_events, *line_events],
+            events=[*dwell_events, *line_events, *proximity_events],
             active_dwell_records=self._dwell_machine.get_active_records(),
             zone_occupancy=self._dwell_machine.get_zone_occupancy(),
             line_counts=self._line_counter.get_summaries(),
+            proximity_alerts=proximity_alerts,
         )
 
     def flush(self, *, wall_time_utc: datetime | None = None) -> list[ZoneEvent]:
@@ -108,3 +139,7 @@ class AnalyticsEngine:
     def get_line_counts(self) -> dict[str, LineCountSummary]:
         """Return cumulative line-crossing summaries."""
         return self._line_counter.get_summaries()
+
+    def get_proximity_summary(self) -> dict[str, dict[str, Any]]:
+        """Return cumulative pedestrian-equipment proximity rule summaries."""
+        return self._proximity_monitor.get_summary()

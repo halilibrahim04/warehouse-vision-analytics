@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import inspect
 import sys
 import typing
 from collections.abc import Callable, Iterable, Mapping
@@ -169,6 +170,42 @@ def _filter_kwargs_for_config(
     if not valid_fields:
         return dict(params)
     return {key: val for key, val in params.items() if key in valid_fields}
+
+
+def _accepted_tracker_option_keys(tracker_cls: type[Any]) -> set[str]:
+    """Inspect BoxTrackerOptions / explicit constructor kwargs accepted by a BoxMOT 26 tracker."""
+    accepted: set[str] = set()
+    try:
+        sig = inspect.signature(tracker_cls.__init__)
+    except (TypeError, ValueError):
+        return {"per_class"}
+
+    has_var_kw = False
+    for name, param in sig.parameters.items():
+        if name in ("self", "config", "kalman", "reid"):
+            continue
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            has_var_kw = True
+        else:
+            accepted.add(name)
+
+    if has_var_kw:
+        try:
+            hints = typing.get_type_hints(tracker_cls.__init__, include_extras=True)
+        except Exception:
+            hints = {}
+        for hint in hints.values():
+            origin = typing.get_origin(hint)
+            if origin is getattr(typing, "Unpack", None):
+                for arg in typing.get_args(hint):
+                    typed_keys = getattr(arg, "__annotations__", None)
+                    if isinstance(typed_keys, Mapping):
+                        accepted.update(typed_keys.keys())
+        # BoxMOT 26 BoxTrackerOptions always supports `per_class`; keep safe fallback if unannotated
+        if not accepted:
+            accepted.add("per_class")
+
+    return accepted
 
 
 def _to_numpy(value: Any) -> np.ndarray:
@@ -348,6 +385,7 @@ class BoxMOTTrackerAdapter(BaseTracker):
         *,
         class_mapping: dict[int, str],
         device: str = "cpu",
+        det_thresh: float | None = None,
         backend_factory: Callable[[TrackerConfig, str], Any] | None = None,
         symbols_loader: Callable[[], _BoxMOTSymbols] | None = None,
     ) -> None:
@@ -358,10 +396,18 @@ class BoxMOTTrackerAdapter(BaseTracker):
         self._config = config
         self._class_mapping = dict(class_mapping)
         self._device = device
+        self._det_thresh_override = det_thresh
         self._backend_factory = backend_factory
         self._symbols_loader = symbols_loader
         self._backend: Any | None = None
         self._meta: dict[int, _TrackMeta] = {}
+
+    def _effective_det_thresh(self) -> float:
+        if self._config.det_thresh is not None:
+            return float(self._config.det_thresh)
+        if self._det_thresh_override is not None:
+            return float(self._det_thresh_override)
+        return float(self._config.track_low_thresh)
 
     def _resolve_device(self) -> str:
         if self._device != "auto":
@@ -373,35 +419,58 @@ class BoxMOTTrackerAdapter(BaseTracker):
         except ImportError:
             return "cpu"
 
+    def _build_tracker_options(
+        self,
+        tracker_cls: type[Any],
+        *,
+        det_thresh: float,
+    ) -> dict[str, Any]:
+        accepted = _accepted_tracker_option_keys(tracker_cls)
+        candidate_options: dict[str, Any] = {
+            "per_class": bool(self._config.per_class),
+            "max_age": int(self._config.track_buffer),
+            "max_lost_frames": int(self._config.track_buffer),
+            "det_thresh": float(det_thresh),
+        }
+        return {k: v for k, v in candidate_options.items() if k in accepted}
+
     def _build_default_backend(self) -> Any:
         symbols = (
             self._symbols_loader() if self._symbols_loader is not None else _import_boxmot_symbols()
         )
         cfg = self._config
         extra = dict(cfg.extra_params)
+        eff_det_thresh = self._effective_det_thresh()
+        eff_low_thresh = min(cfg.track_low_thresh, eff_det_thresh)
 
         if cfg.tracker_type == TrackerType.BYTETRACK:
             raw_bt_params: dict[str, Any] = {
                 "track_thresh": cfg.track_high_thresh,
-                "min_conf": cfg.track_low_thresh,
+                "min_conf": eff_low_thresh,
+                "det_thresh": eff_det_thresh,
                 "match_thresh": cfg.match_thresh,
                 "max_lost_frames": cfg.track_buffer,
+                "max_age": cfg.track_buffer,
                 **extra,
             }
             bt_kwargs = _filter_kwargs_for_config(symbols.byte_track_config_cls, raw_bt_params)
             bt_config = symbols.byte_track_config_cls(**bt_kwargs)
-            return symbols.byte_track_cls(config=bt_config)
+            tracker_opts = self._build_tracker_options(
+                symbols.byte_track_cls,
+                det_thresh=eff_det_thresh,
+            )
+            return symbols.byte_track_cls(config=bt_config, **tracker_opts)
 
         # BoT-SORT (BoxMOT 26.x)
         reid_overrides = extra.pop("reid", None)
         raw_bs_params: dict[str, Any] = {
-            "track_high_thresh": cfg.track_high_thresh,
-            "track_low_thresh": cfg.track_low_thresh,
-            "new_track_thresh": (
-                cfg.new_track_thresh if cfg.new_track_thresh is not None else cfg.track_high_thresh
-            ),
+            "det_thresh": eff_det_thresh,
+            "track_high_thresh": max(cfg.track_high_thresh, eff_det_thresh),
+            "track_low_thresh": eff_low_thresh,
+            "new_track_thresh": max(cfg.new_track_thresh, cfg.track_high_thresh),
             "match_thresh": cfg.match_thresh,
             "max_lost_frames": cfg.track_buffer,
+            "max_age": cfg.track_buffer,
             "use_embeddings": bool(cfg.with_reid),
             **extra,
         }
@@ -425,7 +494,11 @@ class BoxMOTTrackerAdapter(BaseTracker):
             reid_kwargs = _filter_kwargs_for_config(symbols.reid_config_cls, raw_reid_params)
             reid_config = symbols.reid_config_cls(**reid_kwargs)
 
-        return symbols.bot_sort_cls(config=bs_config, reid=reid_config)
+        tracker_opts = self._build_tracker_options(
+            symbols.bot_sort_cls,
+            det_thresh=eff_det_thresh,
+        )
+        return symbols.bot_sort_cls(config=bs_config, reid=reid_config, **tracker_opts)
 
     def _ensure_backend(self) -> Any:
         if self._backend is None:

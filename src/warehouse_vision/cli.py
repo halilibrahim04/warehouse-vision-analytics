@@ -18,6 +18,16 @@ from warehouse_vision.evaluation.benchmark import (
 from warehouse_vision.evaluation.ground_truth import load_ground_truth, load_mot_txt
 from warehouse_vision.evaluation.mot_metrics import evaluate_mot
 from warehouse_vision.pipeline.runner import PipelineRunner, RunResult, apply_runtime_overrides
+from warehouse_vision.training.dataset_builder import (
+    DatasetBuildResult,
+    build_yolo_dataset,
+    load_dataset_build_config,
+)
+from warehouse_vision.training.finetune import (
+    TrainingResult,
+    load_training_config,
+    run_finetune,
+)
 
 app = typer.Typer(
     name="warehouse-vision",
@@ -102,6 +112,66 @@ def execute_benchmark(
         fail_fast=fail_fast,
     )
     return runner.run()
+
+
+def execute_prepare_dataset(
+    *,
+    config: Path,
+    data_root: Path | None = None,
+    out: Path | None = None,
+    frame_stride: int | None = None,
+    max_frames_per_video: int | None = None,
+    max_cameras_per_scene: int | None = None,
+    min_box_area_px: float | None = None,
+    max_empty_ratio: float | None = None,
+) -> DatasetBuildResult:
+    """Shared entry point for `warehouse-vision prepare-dataset` and `src.cli.prepare_dataset`."""
+    parsed = load_dataset_build_config(config)
+    updates: dict[str, object] = {}
+    if data_root is not None:
+        updates["data_root"] = str(data_root)
+    if out is not None:
+        updates["output_dir"] = str(out)
+    if frame_stride is not None:
+        updates["frame_stride"] = frame_stride
+    if max_frames_per_video is not None:
+        updates["max_frames_per_video"] = max_frames_per_video
+    if max_cameras_per_scene is not None:
+        updates["max_cameras_per_scene"] = max_cameras_per_scene
+    if min_box_area_px is not None:
+        updates["min_box_area_px"] = min_box_area_px
+    if max_empty_ratio is not None:
+        updates["max_empty_ratio"] = max_empty_ratio
+    effective = parsed.model_copy(update=updates) if updates else parsed
+    return build_yolo_dataset(effective)
+
+
+def execute_train(
+    *,
+    config: Path,
+    dataset_yaml: Path | None = None,
+    out: Path | None = None,
+    device: str | None = None,
+    epochs: int | None = None,
+    imgsz: int | None = None,
+    batch: str | None = None,
+    export_onnx: bool | None = None,
+) -> TrainingResult:
+    """Shared entry point for `warehouse-vision train` and `src.cli.train`."""
+    parsed = load_training_config(config)
+    batch_val: int | str | None = None
+    if batch is not None:
+        batch_val = "auto" if batch.strip().lower() == "auto" else int(batch)
+    return run_finetune(
+        parsed,
+        dataset_yaml_override=dataset_yaml,
+        output_dir_override=out,
+        device_override=device,
+        epochs_override=epochs,
+        imgsz_override=imgsz,
+        batch_override=batch_val,
+        export_onnx_override=export_onnx,
+    )
 
 
 @app.command("validate-config")
@@ -357,6 +427,152 @@ def benchmark_cmd(
     typer.secho(
         f"Benchmark '{result.sweep_name}' complete | ok={ok_count}/{len(result.rows)} | "
         f"report={result.markdown_path}",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command("prepare-dataset")
+def prepare_dataset_cmd(
+    config: Path = typer.Option(  # noqa: B008
+        Path("configs/training/warehouse_3class.yaml"),
+        "--config",
+        "-c",
+        help="Path to dataset/training YAML configuration.",
+    ),
+    data_root: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--data-root",
+        help="Optional AI City dataset root directory override.",
+    ),
+    out: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--out",
+        "--output-dir",
+        help="Optional output directory for YOLO images/labels/dataset.yaml.",
+    ),
+    frame_stride: int | None = typer.Option(
+        None,
+        "--frame-stride",
+        min=1,
+        help="Extract every N-th video frame (default from YAML).",
+    ),
+    max_frames_per_video: int | None = typer.Option(
+        None,
+        "--max-frames-per-video",
+        min=1,
+        help="Cap on extracted frames per camera video.",
+    ),
+    max_cameras_per_scene: int | None = typer.Option(
+        None,
+        "--max-cameras-per-scene",
+        min=1,
+        help="Cap on cameras processed per scene.",
+    ),
+    min_box_area_px: float | None = typer.Option(
+        None,
+        "--min-box-area-px",
+        min=0.0,
+        help="Minimum clipped box area in pixels.",
+    ),
+    max_empty_ratio: float | None = typer.Option(
+        None,
+        "--max-empty-ratio",
+        min=0.0,
+        max=1.0,
+        help="Maximum fraction of background/empty frames retained per split.",
+    ),
+) -> None:
+    """Convert AI City MTMC_Tracking_2026 scenes into a 3-class Ultralytics YOLO dataset."""
+    try:
+        result = execute_prepare_dataset(
+            config=config,
+            data_root=data_root,
+            out=out,
+            frame_stride=frame_stride,
+            max_frames_per_video=max_frames_per_video,
+            max_cameras_per_scene=max_cameras_per_scene,
+            min_box_area_px=min_box_area_px,
+            max_empty_ratio=max_empty_ratio,
+        )
+    except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
+        typer.secho(f"Dataset preparation failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    splits = result.stats["splits"]
+    typer.secho(
+        f"Dataset ready | train={splits['train']['total_images']} imgs | "
+        f"val={splits['val']['total_images']} imgs | yaml={result.dataset_yaml_path}",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command("train")
+def train_cmd(
+    config: Path = typer.Option(  # noqa: B008
+        Path("configs/training/warehouse_3class.yaml"),
+        "--config",
+        "-c",
+        help="Path to training YAML configuration.",
+    ),
+    dataset_yaml: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--dataset-yaml",
+        help="Optional override for YOLO dataset.yaml path.",
+    ),
+    out: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--out",
+        "--output-dir",
+        help="Optional output directory for best.pt and train_summary.json.",
+    ),
+    device: str | None = typer.Option(
+        None,
+        "--device",
+        help="Training device override (e.g. 0, cuda, cpu, auto).",
+    ),
+    epochs: int | None = typer.Option(
+        None,
+        "--epochs",
+        min=1,
+        help="Optional override for number of training epochs.",
+    ),
+    imgsz: int | None = typer.Option(
+        None,
+        "--imgsz",
+        min=320,
+        help="Optional override for training image size.",
+    ),
+    batch: str | None = typer.Option(
+        None,
+        "--batch",
+        help="Optional override for batch size (integer or 'auto').",
+    ),
+    export_onnx: bool = typer.Option(
+        False,
+        "--export-onnx",
+        help="Also export best.onnx alongside best.pt.",
+    ),
+) -> None:
+    """Fine-tune Ultralytics YOLO on the 3-class warehouse dataset."""
+    try:
+        result = execute_train(
+            config=config,
+            dataset_yaml=dataset_yaml,
+            out=out,
+            device=device,
+            epochs=epochs,
+            imgsz=imgsz,
+            batch=batch,
+            export_onnx=True if export_onnx else None,
+        )
+    except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
+        typer.secho(f"Training failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    m = result.summary["metrics"]
+    typer.secho(
+        f"Training complete | mAP50={m.get('mAP50')} | mAP50-95={m.get('mAP50_95')} | "
+        f"best={result.best_weights_path} | summary={result.summary_json_path}",
         fg=typer.colors.GREEN,
     )
 

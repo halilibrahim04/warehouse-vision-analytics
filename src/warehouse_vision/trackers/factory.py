@@ -15,6 +15,7 @@ def create_tracker(
     *,
     class_mapping: dict[int, str],
     device: str = "cpu",
+    det_thresh: float | None = None,
     scenario: SyntheticScenario | None = None,
 ) -> BaseTracker:
     """Instantiate a `BaseTracker` matching `config.tracker_type`."""
@@ -27,5 +28,6 @@ def create_tracker(
             config,
             class_mapping=class_mapping,
             device=device,
+            det_thresh=det_thresh,
         )
     raise ValueError(f"Unsupported tracker_type: {config.tracker_type}")

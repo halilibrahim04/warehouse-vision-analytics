@@ -1,0 +1,47 @@
+# AI City MTMC_Tracking_2026 -> 3-Class Warehouse YOLO Fine-Tuning Config (Tesla T4 16GB tuned)
+# Classes: 0: person, 1: forklift, 2: pallet_truck
+
+dataset:
+  data_root: "${DATA_ROOT:-data}"
+  output_dir: "${DATASET_ROOT:-/content/datasets/warehouse_3class}"
+  # Scene-level split prevents frame/background leakage across train and val!
+  train_scenes:
+    - MTMC_Tracking_2026/train/Warehouse_000
+    - MTMC_Tracking_2026/train/Warehouse_001
+  val_scenes:
+    - MTMC_Tracking_2026/val/Warehouse_020
+    - MTMC_Tracking_2026/val/Warehouse_021
+  frame_stride: 30
+  max_frames_per_video: 200
+  max_cameras_per_scene: 4
+  min_box_area_px: 400.0
+  max_empty_ratio: 0.05
+  image_ext: ".jpg"
+  jpeg_quality: 92
+
+training:
+  base_model: "yolo11s.pt"
+  dataset_yaml: "${DATASET_ROOT:-/content/datasets/warehouse_3class}/dataset.yaml"
+  output_dir: "${OUTPUT_ROOT:-outputs}/training/warehouse_3class"
+  run_name: "yolo11s_warehouse_3class"
+  epochs: 50
+  imgsz: 960
+  batch: 8
+  device: "auto"
+  workers: 4
+  amp: true
+  patience: 15
+  seed: 42
+  lr0: 0.005
+  cos_lr: true
+  # Strong lighting/color/scale augmentations for Warehouse_021 domain robustness
+  hsv_h: 0.025
+  hsv_s: 0.70
+  hsv_v: 0.55
+  scale: 0.55
+  translate: 0.10
+  fliplr: 0.50
+  mosaic: 0.80
+  close_mosaic: 10
+  export_onnx: false
+  onnx_opset: 17

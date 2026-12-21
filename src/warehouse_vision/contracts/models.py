@@ -43,6 +43,18 @@ class EventType(StrEnum):
     SAFETY_VIOLATION = "SAFETY_VIOLATION"
     LINE_CROSS_IN = "LINE_CROSS_IN"
     LINE_CROSS_OUT = "LINE_CROSS_OUT"
+    PROXIMITY_WARNING = "PROXIMITY_WARNING"
+    FORKLIFT_NEAR_MISS = "FORKLIFT_NEAR_MISS"
+
+
+class ProximityDistanceMode(StrEnum):
+    """Distance measurement strategy for pedestrian-equipment proximity rules."""
+
+    AUTO = "auto"
+    HOMOGRAPHY_METERS = "homography_meters"
+    RELATIVE_HEIGHT = "relative_height"
+    NORMALIZED_FRAME = "normalized_frame"
+    PIXEL = "pixel"
 
 
 class DwellState(StrEnum):
@@ -381,11 +393,13 @@ class TrackerConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     tracker_type: TrackerType = TrackerType.MOCK
+    det_thresh: float | None = Field(default=None, ge=0.0, le=1.0)
     track_high_thresh: float = Field(default=0.5, ge=0.0, le=1.0)
     track_low_thresh: float = Field(default=0.1, ge=0.0, le=1.0)
     new_track_thresh: float = Field(default=0.6, ge=0.0, le=1.0)
     match_thresh: float = Field(default=0.8, ge=0.0, le=1.0)
     track_buffer: int = Field(default=30, ge=1)
+    per_class: bool = True
     with_reid: bool = False
     reid_weights: str | None = None
     cmc_method: str = "sparseOptFlow"
@@ -396,6 +410,38 @@ class TrackerConfig(BaseModel):
         if self.track_low_thresh > self.track_high_thresh:
             raise ValueError("track_low_thresh must be <= track_high_thresh")
         return self
+
+
+class ProximityRuleConfig(BaseModel):
+    """YAML configuration for pedestrian-to-equipment near-miss / proximity OHS monitoring."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rule_id: str = Field(default="forklift_pedestrian_proximity", min_length=1)
+    name: str = Field(default="Forklift-Pedestrian Near Miss", min_length=1)
+    person_class: str = Field(default="person", min_length=1)
+    equipment_classes: list[str] = Field(
+        default_factory=lambda: ["forklift", "pallet_truck"], min_length=1
+    )
+    distance_mode: ProximityDistanceMode = ProximityDistanceMode.AUTO
+    max_distance_meters: float = Field(default=2.5, gt=0.0)
+    max_distance_ratio: float = Field(default=1.2, gt=0.0)
+    max_distance_px: float = Field(default=150.0, gt=0.0)
+    min_duration_sec: float = Field(default=0.5, ge=0.0)
+    grace_period_sec: float = Field(default=0.4, ge=0.0)
+    cooldown_sec: float = Field(default=5.0, ge=0.0)
+    invert_homography: bool = False
+    event_type: EventType = EventType.PROXIMITY_WARNING
+    enabled: bool = True
+
+    @field_validator("event_type")
+    @classmethod
+    def check_proximity_event_type(cls, value: EventType) -> EventType:
+        if value not in (EventType.PROXIMITY_WARNING, EventType.FORKLIFT_NEAR_MISS):
+            raise ValueError(
+                "ProximityRuleConfig.event_type must be PROXIMITY_WARNING or FORKLIFT_NEAR_MISS"
+            )
+        return value
 
 
 class OutputConfig(BaseModel):
@@ -432,10 +478,12 @@ class PipelineConfig(BaseModel):
     camera_id: str = Field(min_length=1)
     description: str = ""
     warmup_frames: int = Field(default=5, ge=0)
+    calibration_path: str | None = None
     source: SourceConfig
     detector: DetectorConfig = Field(default_factory=DetectorConfig)
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)
     zones: list[ZoneConfig] = Field(default_factory=list)
+    proximity_rules: list[ProximityRuleConfig] = Field(default_factory=list)
     output: OutputConfig = Field(default_factory=OutputConfig)
     evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
 
@@ -450,4 +498,14 @@ class PipelineConfig(BaseModel):
         if duplicates:
             joined = ", ".join(sorted(set(duplicates)))
             raise ValueError(f"Duplicate zone_id values found in configuration: {joined}")
+
+        seen_rules: set[str] = set()
+        dup_rules: list[str] = []
+        for rule in self.proximity_rules:
+            if rule.rule_id in seen_rules:
+                dup_rules.append(rule.rule_id)
+            seen_rules.add(rule.rule_id)
+        if dup_rules:
+            joined_rules = ", ".join(sorted(set(dup_rules)))
+            raise ValueError(f"Duplicate proximity rule_id values found: {joined_rules}")
         return self
