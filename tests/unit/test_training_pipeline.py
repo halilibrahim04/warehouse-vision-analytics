@@ -274,7 +274,17 @@ class TestDatasetBuilder:
 class TestTrainingConfigAndRunner:
     def test_repo_warehouse_3class_training_yaml_validates(self) -> None:
         ds_cfg = load_dataset_build_config(TRAIN_CONFIG_YAML)
-        assert [Path(s).name for s in ds_cfg.train_scenes] == ["Warehouse_000", "Warehouse_001"]
+        assert [Path(s).name for s in ds_cfg.train_scenes] == [
+            "Warehouse_000",
+            "Warehouse_001",
+            "Warehouse_002",
+            "Warehouse_003",
+            "Warehouse_004",
+            "Warehouse_006",
+            "Warehouse_017",
+            "Warehouse_018",
+            "Warehouse_019",
+        ]
         assert [Path(s).name for s in ds_cfg.val_scenes] == ["Warehouse_020"]
         assert ds_cfg.frame_stride == 30
         assert ds_cfg.min_box_area_px == 400.0
@@ -286,14 +296,14 @@ class TestTrainingConfigAndRunner:
         assert tr_cfg.imgsz == 960
         assert tr_cfg.amp is True
         assert tr_cfg.batch == pytest.approx(0.80)
-        assert tr_cfg.cache == "ram"
+        assert tr_cfg.cache == "disk"
         assert tr_cfg.workers == 4
         assert tr_cfg.hsv_v >= 0.4
 
     def test_training_config_batch_cache_and_workers_validation(self) -> None:
         # Valid batch modes: positive int, -1, float VRAM fraction in (0, 1], "auto"
         assert TrainingConfig().batch == pytest.approx(0.80)
-        assert TrainingConfig().cache == "ram"
+        assert TrainingConfig().cache == "disk"
         assert TrainingConfig().workers == 4
 
         assert TrainingConfig(batch=16).batch == 16
@@ -388,7 +398,7 @@ class TestTrainingConfigAndRunner:
 
         assert captured_train_kwargs["epochs"] == 3
         assert captured_train_kwargs["batch"] == -1
-        assert captured_train_kwargs["cache"] == "ram"
+        assert captured_train_kwargs["cache"] == "disk"
         assert captured_train_kwargs["workers"] == 4
         assert captured_train_kwargs["amp"] is True
         assert result.best_weights_path == out_dir / "best.pt"
@@ -399,13 +409,13 @@ class TestTrainingConfigAndRunner:
 
         summary = json.loads(result.summary_json_path.read_text(encoding="utf-8"))
         assert summary["batch"] == -1
-        assert summary["cache"] == "ram"
+        assert summary["cache"] == "disk"
         assert summary["workers"] == 4
         assert summary["metrics"]["mAP50"] == pytest.approx(0.84)
         assert summary["metrics"]["mAP50_95"] == pytest.approx(0.62)
         assert set(summary["metrics"]["per_class"].keys()) == {"person", "forklift", "pallet_truck"}
 
-        # Verify float auto-VRAM batch, cache="disk"/False, and workers forward to train().
+        # Verify float auto-VRAM batch, cache="ram"/False, and workers forward to train().
         captured_train_kwargs.clear()
         run_finetune(
             tr_cfg,
@@ -414,12 +424,12 @@ class TestTrainingConfigAndRunner:
             device_override="cpu",
             epochs_override=2,
             batch_override=0.80,
-            cache_override="disk",
+            cache_override="ram",
             workers_override=6,
             model_loader=lambda _w: _FakeYOLO(),
         )
         assert captured_train_kwargs["batch"] == pytest.approx(0.80)
-        assert captured_train_kwargs["cache"] == "disk"
+        assert captured_train_kwargs["cache"] == "ram"
         assert captured_train_kwargs["workers"] == 6
 
         captured_train_kwargs.clear()

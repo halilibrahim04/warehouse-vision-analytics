@@ -93,7 +93,7 @@ class TrainingConfig(BaseModel):
     imgsz: int = Field(default=960, ge=320)
     batch: int | float = Field(default=0.80)
     device: str = Field(default="auto", min_length=1)
-    cache: CacheOption = Field(default="ram")
+    cache: CacheOption = Field(default="disk")
     workers: int = Field(default=4, ge=0)
     amp: bool = True
     patience: int = Field(default=15, ge=1)

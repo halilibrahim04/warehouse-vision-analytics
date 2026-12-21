@@ -8,6 +8,13 @@ dataset:
   train_scenes:
     - MTMC_Tracking_2026/train/Warehouse_000
     - MTMC_Tracking_2026/train/Warehouse_001
+    - MTMC_Tracking_2026/train/Warehouse_002
+    - MTMC_Tracking_2026/train/Warehouse_003
+    - MTMC_Tracking_2026/train/Warehouse_004
+    - MTMC_Tracking_2026/train/Warehouse_006
+    - MTMC_Tracking_2026/train/Warehouse_017
+    - MTMC_Tracking_2026/train/Warehouse_018
+    - MTMC_Tracking_2026/train/Warehouse_019
   val_scenes:
     - MTMC_Tracking_2026/val/Warehouse_020
   frame_stride: 30
@@ -29,7 +36,8 @@ training:
   # Accepts positive int, -1 (Ultralytics auto), or float in (0, 1] for auto-VRAM fill
   batch: 0.80
   device: "auto"
-  cache: "ram"
+  # "disk" (safe default for T4 RAM), "ram" (L4/A100 high-RAM), or false
+  cache: "disk"
   workers: 4
   amp: true
   patience: 15
