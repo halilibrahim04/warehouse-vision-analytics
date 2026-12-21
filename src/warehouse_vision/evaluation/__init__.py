@@ -1,5 +1,16 @@
 """Ground-truth loaders (AI City MTMC JSON, MOTChallenge TXT) and MOT evaluation metrics."""
 
+from warehouse_vision.evaluation.benchmark import (
+    BenchmarkExperimentSpec,
+    BenchmarkGridSpec,
+    BenchmarkRow,
+    BenchmarkRunner,
+    BenchmarkRunResult,
+    BenchmarkSceneSpec,
+    BenchmarkSweepConfig,
+    load_sweep_config,
+    render_benchmark_markdown,
+)
 from warehouse_vision.evaluation.ground_truth import (
     CameraCalibration,
     GroundTruthData,
@@ -13,6 +24,13 @@ from warehouse_vision.evaluation.ground_truth import (
 from warehouse_vision.evaluation.mot_metrics import MOTMetricsResult, evaluate_mot
 
 __all__ = [
+    "BenchmarkExperimentSpec",
+    "BenchmarkGridSpec",
+    "BenchmarkRow",
+    "BenchmarkRunResult",
+    "BenchmarkRunner",
+    "BenchmarkSceneSpec",
+    "BenchmarkSweepConfig",
     "CameraCalibration",
     "GroundTruthData",
     "MOTBox",
@@ -22,5 +40,7 @@ __all__ = [
     "load_camera_calibration",
     "load_ground_truth",
     "load_mot_txt",
+    "load_sweep_config",
+    "render_benchmark_markdown",
     "resolve_camera_id",
 ]

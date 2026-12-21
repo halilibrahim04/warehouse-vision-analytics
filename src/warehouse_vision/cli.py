@@ -10,6 +10,11 @@ import typer
 from warehouse_vision import __version__
 from warehouse_vision.config.loader import ConfigError, load_config
 from warehouse_vision.contracts.models import TrackerType
+from warehouse_vision.evaluation.benchmark import (
+    BenchmarkRunner,
+    BenchmarkRunResult,
+    load_sweep_config,
+)
 from warehouse_vision.evaluation.ground_truth import load_ground_truth, load_mot_txt
 from warehouse_vision.evaluation.mot_metrics import evaluate_mot
 from warehouse_vision.pipeline.runner import PipelineRunner, RunResult, apply_runtime_overrides
@@ -50,6 +55,7 @@ def execute_run(
     out: Path | None = None,
     tracker: TrackerType | None = None,
     max_frames: int | None = None,
+    warmup_frames: int | None = None,
     ground_truth: Path | None = None,
     render_video: bool = False,
 ) -> RunResult:
@@ -63,12 +69,37 @@ def execute_run(
         output_dir=out,
         tracker_type=tracker,
         max_frames=max_frames,
+        warmup_frames=warmup_frames,
         render_video=True if render_video else None,
     )
     runner = PipelineRunner(
         effective,
         ground_truth_path=ground_truth,
         gt_camera_id=camera_id,
+    )
+    return runner.run()
+
+
+def execute_benchmark(
+    *,
+    sweep_config: Path,
+    data_root: Path | None = None,
+    device: str = "auto",
+    out: Path | None = None,
+    max_frames: int | None = None,
+    warmup_frames: int | None = None,
+    fail_fast: bool = False,
+) -> BenchmarkRunResult:
+    """Shared execution entry point for `warehouse-vision benchmark` and `src.cli.benchmark`."""
+    parsed_sweep = load_sweep_config(sweep_config)
+    runner = BenchmarkRunner(
+        parsed_sweep,
+        data_root=data_root,
+        output_dir=out,
+        device=device,
+        max_frames_override=max_frames,
+        warmup_frames_override=warmup_frames,
+        fail_fast=fail_fast,
     )
     return runner.run()
 
@@ -139,6 +170,12 @@ def run_cmd(
         min=1,
         help="Optional cap on the number of frames processed.",
     ),
+    warmup_frames: int | None = typer.Option(
+        None,
+        "--warmup-frames",
+        min=0,
+        help="Number of initial warmup frames excluded from steady-state FPS/latency stats.",
+    ),
     ground_truth: Path | None = typer.Option(  # noqa: B008
         None,
         "--ground-truth",
@@ -161,6 +198,7 @@ def run_cmd(
             out=out,
             tracker=tracker,
             max_frames=max_frames,
+            warmup_frames=warmup_frames,
             ground_truth=ground_truth,
             render_video=render_video,
         )
@@ -254,6 +292,71 @@ def evaluate_cmd(
     typer.secho(
         f"MOT Eval | HOTA={result.hota:.4f} (DetA={result.deta:.4f}, AssA={result.assa:.4f}) | "
         f"IDF1={result.idf1:.4f} | MOTA={result.mota:.4f} | IDSW={result.idsw}",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command("benchmark")
+def benchmark_cmd(
+    sweep_config: Path = typer.Option(  # noqa: B008
+        ...,
+        "--sweep-config",
+        "-s",
+        help="Path to the YAML ablation / benchmark sweep configuration.",
+    ),
+    data_root: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--data-root",
+        help="Optional dataset root directory used to resolve relative video and GT paths.",
+    ),
+    device: str = typer.Option(
+        "auto",
+        "--device",
+        help="Inference device for benchmark runs (e.g. cuda, cpu, auto).",
+    ),
+    out: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--out",
+        "--output-dir",
+        help="Optional output directory for benchmark JSON, CSV, and Markdown reports.",
+    ),
+    max_frames: int | None = typer.Option(
+        None,
+        "--max-frames",
+        min=1,
+        help="Optional override capping frames processed per experiment.",
+    ),
+    warmup_frames: int | None = typer.Option(
+        None,
+        "--warmup-frames",
+        min=0,
+        help="Optional override for warmup frames excluded from steady-state FPS/latency.",
+    ),
+    fail_fast: bool = typer.Option(
+        False,
+        "--fail-fast",
+        help="Abort immediately if any single experiment fails.",
+    ),
+) -> None:
+    """Run a YAML ablation sweep and generate JSON, CSV, and Markdown comparison reports."""
+    try:
+        result = execute_benchmark(
+            sweep_config=sweep_config,
+            data_root=data_root,
+            device=device,
+            out=out,
+            max_frames=max_frames,
+            warmup_frames=warmup_frames,
+            fail_fast=fail_fast,
+        )
+    except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
+        typer.secho(f"Benchmark failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    ok_count = sum(1 for row in result.rows if row.status == "ok")
+    typer.secho(
+        f"Benchmark '{result.sweep_name}' complete | ok={ok_count}/{len(result.rows)} | "
+        f"report={result.markdown_path}",
         fg=typer.colors.GREEN,
     )
 

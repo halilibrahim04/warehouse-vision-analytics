@@ -9,6 +9,7 @@ from warehouse_vision.contracts.models import (
     DwellRecord,
     DwellState,
     EventType,
+    ExitReason,
     Track,
     ZoneConfig,
     ZoneEvent,
@@ -51,6 +52,7 @@ class _ActiveDwellSession:
         state_override: DwellState | None = None,
         exit_frame: int | None = None,
         exit_time_sec: float | None = None,
+        exit_reason: ExitReason | None = None,
     ) -> DwellRecord:
         effective_state = state_override or self.state
         return DwellRecord(
@@ -66,6 +68,7 @@ class _ActiveDwellSession:
             last_seen_time_sec=self.last_seen_time_sec,
             exit_frame=exit_frame,
             exit_time_sec=exit_time_sec,
+            exit_reason=exit_reason,
             active_dwell_sec=round(self.active_dwell_sec, 6),
             total_dwell_sec=round(self.total_dwell_sec, 6),
             grace_recovery_count=self.grace_recovery_count,
@@ -166,13 +169,15 @@ class DwellStateMachine:
         key: tuple[str, int],
         *,
         wall_time_utc: datetime,
-        reason: str,
+        exit_reason: ExitReason,
+        trigger: str,
     ) -> ZoneEvent:
         session = self._active_sessions.pop(key)
         record = session.to_record(
             state_override=DwellState.EXITED,
             exit_frame=session.last_seen_frame,
             exit_time_sec=session.last_seen_time_sec,
+            exit_reason=exit_reason,
         )
         self._completed_records.append(record)
         return ZoneEvent(
@@ -198,7 +203,8 @@ class DwellStateMachine:
                 "session_id": session.session_id,
                 "active_dwell_sec": record.active_dwell_sec,
                 "grace_recoveries": session.grace_recovery_count,
-                "reason": reason,
+                "exit_reason": exit_reason.value,
+                "reason": trigger,
             },
         )
 
@@ -369,7 +375,8 @@ class DwellStateMachine:
                             self._finalize_session(
                                 key,
                                 wall_time_utc=now_utc,
-                                reason="grace_expired",
+                                exit_reason=ExitReason.NORMAL,
+                                trigger="grace_expired",
                             )
                         )
                         events.extend(
@@ -426,7 +433,8 @@ class DwellStateMachine:
                     self._finalize_session(
                         key,
                         wall_time_utc=now_utc,
-                        reason="grace_expired",
+                        exit_reason=ExitReason.NORMAL,
+                        trigger="grace_expired",
                     )
                 )
 
@@ -441,7 +449,8 @@ class DwellStateMachine:
                 self._finalize_session(
                     key,
                     wall_time_utc=now_utc,
-                    reason="stream_end",
+                    exit_reason=ExitReason.END_OF_STREAM,
+                    trigger="stream_end",
                 )
             )
         return events

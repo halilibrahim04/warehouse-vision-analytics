@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from warehouse_vision.analytics.engine import AnalyticsEngine
 from warehouse_vision.contracts.models import (
     AnchorPoint,
     CoordinateMode,
+    DwellRecord,
     DwellState,
     EventType,
+    ExitReason,
     Track,
     ZoneConfig,
     ZoneType,
@@ -94,6 +97,7 @@ class TestDwellStateMachine:
         active = engine.get_all_dwell_records()
         assert len(active) == 1
         assert active[0].state == DwellState.ACTIVE
+        assert active[0].exit_reason is None
         assert active[0].grace_recovery_count == 1
         assert active[0].total_dwell_sec == pytest.approx(1.2)
         assert active[0].active_dwell_sec == pytest.approx(0.9)
@@ -137,14 +141,34 @@ class TestDwellStateMachine:
         assert len(records) == 2
         assert records[0].session_id != records[1].session_id
         assert records[0].state == DwellState.EXITED
+        assert records[0].exit_reason == ExitReason.NORMAL
         assert records[0].entry_frame == 0
         assert records[0].exit_frame == 6
         assert records[0].total_dwell_sec == pytest.approx(0.6)
 
         assert records[1].state == DwellState.EXITED
+        assert records[1].exit_reason == ExitReason.END_OF_STREAM
         assert records[1].entry_frame == 15
         assert records[1].exit_frame == 22
         assert records[1].total_dwell_sec == pytest.approx(0.7)
+
+    def test_dwell_record_rejects_exit_reason_while_active(self) -> None:
+        with pytest.raises(ValidationError, match="exit_reason"):
+            DwellRecord(
+                session_id="s_bad",
+                camera_id="cam_1",
+                zone_id="z1",
+                track_id=1,
+                class_name="person",
+                state=DwellState.ACTIVE,
+                entry_frame=0,
+                entry_time_sec=0.0,
+                last_seen_frame=5,
+                last_seen_time_sec=0.5,
+                exit_reason=ExitReason.NORMAL,
+                active_dwell_sec=0.5,
+                total_dwell_sec=0.5,
+            )
 
     def test_violation_cooldown_suppresses_rapid_reentry_alert_spam(self) -> None:
         zone = _safety_zone(

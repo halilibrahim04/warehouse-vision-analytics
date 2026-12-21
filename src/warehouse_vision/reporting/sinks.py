@@ -15,6 +15,7 @@ from warehouse_vision.analytics.counting import LineCountSummary
 from warehouse_vision.contracts.models import (
     DwellRecord,
     EventType,
+    ExitReason,
     OutputConfig,
     Track,
     ZoneConfig,
@@ -53,18 +54,33 @@ class LatencyStats:
     render_ms: list[float] = field(default_factory=list)
     report_ms: list[float] = field(default_factory=list)
 
-    def to_summary_dict(self) -> dict[str, float]:
+    def to_summary_dict(self, *, warmup_frames: int = 5) -> dict[str, float | int]:
         def _mean(values: list[float]) -> float:
             return round(float(np.mean(values)), 3) if values else 0.0
 
         def _pct(values: list[float], q: float) -> float:
             return round(float(np.percentile(values, q)), 3) if values else 0.0
 
+        total_count = len(self.total_ms)
+        excluded = warmup_frames if warmup_frames > 0 and total_count > warmup_frames else 0
+        steady_total = self.total_ms[excluded:]
+        steady_mean_ms = _mean(steady_total)
+        steady_sum_sec = float(np.sum(steady_total)) / 1000.0 if steady_total else 0.0
+        steady_fps = round(len(steady_total) / steady_sum_sec, 2) if steady_sum_sec > 0.0 else 0.0
+
         return {
             "total_mean_ms": _mean(self.total_ms),
             "p50_ms": _pct(self.total_ms, 50),
             "p95_ms": _pct(self.total_ms, 95),
             "p99_ms": _pct(self.total_ms, 99),
+            "warmup_frames": warmup_frames,
+            "warmup_frames_excluded": excluded,
+            "steady_frames_count": len(steady_total),
+            "steady_avg_fps": steady_fps,
+            "steady_mean_ms": steady_mean_ms,
+            "steady_p50_ms": _pct(steady_total, 50),
+            "steady_p95_ms": _pct(steady_total, 95),
+            "steady_p99_ms": _pct(steady_total, 99),
             "source_mean_ms": _mean(self.source_ms),
             "detect_mean_ms": _mean(self.detect_ms),
             "track_mean_ms": _mean(self.track_ms),
@@ -187,6 +203,7 @@ class EventReportWriter:
         elapsed_wall_sec: float,
         stream_duration_sec: float,
         latency: LatencyStats,
+        warmup_frames: int = 5,
         ground_truth_path: str | None = None,
         mot_metrics: dict[str, Any] | None = None,
         annotated_video_filename: str | None = None,
@@ -216,6 +233,10 @@ class EventReportWriter:
                 "target_classes": list(zone.target_classes),
                 "entries": sum(1 for e in z_events if e.event_type == EventType.ZONE_ENTER),
                 "exits": sum(1 for e in z_events if e.event_type == EventType.ZONE_EXIT),
+                "normal_exits": sum(1 for r in z_records if r.exit_reason == ExitReason.NORMAL),
+                "end_of_stream_exits": sum(
+                    1 for r in z_records if r.exit_reason == ExitReason.END_OF_STREAM
+                ),
                 "violations": sum(
                     1 for e in z_events if e.event_type == EventType.SAFETY_VIOLATION
                 ),
@@ -245,7 +266,7 @@ class EventReportWriter:
         if self._config.write_summary_json:
             self._artifacts["summary_json"] = "summary.json"
 
-        latency_summary = latency.to_summary_dict()
+        latency_summary = latency.to_summary_dict(warmup_frames=warmup_frames)
         summary: dict[str, Any] = {
             "camera_id": camera_id,
             "generated_at_utc": datetime.now(UTC).isoformat(),
@@ -259,6 +280,13 @@ class EventReportWriter:
             "elapsed_wall_sec": round(elapsed_wall_sec, 4),
             "avg_fps": avg_fps,
             "mean_frame_latency_ms": latency_summary["total_mean_ms"],
+            "warmup_frames": warmup_frames,
+            "warmup_frames_excluded": latency_summary["warmup_frames_excluded"],
+            "steady_frames_count": latency_summary["steady_frames_count"],
+            "steady_avg_fps": latency_summary["steady_avg_fps"],
+            "steady_mean_frame_latency_ms": latency_summary["steady_mean_ms"],
+            "steady_p50_ms": latency_summary["steady_p50_ms"],
+            "steady_p95_ms": latency_summary["steady_p95_ms"],
             "latency_ms": latency_summary,
             "mot_metrics": mot_metrics,
             "total_events": len(self._events),

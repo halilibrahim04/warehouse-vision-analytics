@@ -420,3 +420,5 @@ class TestPackagingAndColabCompatibility:
         assert "metrics.json" in code_text
         assert "run.log" in code_text
         assert "[-35:]" in code_text
+        assert "warehouse_ablation.yaml" in code_text
+        assert "benchmark_report.md" in code_text

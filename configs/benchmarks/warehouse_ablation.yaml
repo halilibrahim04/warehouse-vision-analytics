@@ -1,0 +1,93 @@
+name: warehouse_recall_ablation
+description: >-
+  Ablation sweep targeting distant-person recall and tracker stability on AI City
+  Warehouse_020 (and optional Warehouse_021 lighting/texture variant).
+headless: true
+warmup_frames: 5
+max_frames: 300
+skip_missing_scenes: true
+sort_by: hota
+output_dir: "${OUTPUT_ROOT:-outputs}/benchmarks/warehouse_recall_ablation"
+
+scenes:
+  - name: Warehouse_020
+    base_config: configs/warehouse_020.yaml
+    videos_dir: MTMC_Tracking_2026/val/Warehouse_020/videos
+    cameras:
+      - Camera_0000.mp4
+    ground_truth: MTMC_Tracking_2026/val/Warehouse_020/ground_truth.json
+    enabled: true
+
+  - name: Warehouse_021
+    base_config: configs/warehouse_020.yaml
+    videos_dir: MTMC_Tracking_2026/val/Warehouse_021/videos
+    cameras:
+      - Camera_0000.mp4
+    ground_truth: MTMC_Tracking_2026/val/Warehouse_021/ground_truth.json
+    fallback_ground_truth: MTMC_Tracking_2026/val/Warehouse_020/ground_truth.json
+    enabled: true
+
+experiments:
+  - name: y11n_640_c25_bt
+    model_path: "${WEIGHTS_ROOT:-weights}/yolo11n.pt"
+    imgsz: 640
+    conf_threshold: 0.25
+    tracker_type: bytetrack
+    use_reid: false
+    track_buffer: 30
+
+  - name: y11n_640_c15_bt
+    model_path: "${WEIGHTS_ROOT:-weights}/yolo11n.pt"
+    imgsz: 640
+    conf_threshold: 0.15
+    tracker_type: bytetrack
+    use_reid: false
+    track_buffer: 30
+
+  - name: y11n_960_c15_bt
+    model_path: "${WEIGHTS_ROOT:-weights}/yolo11n.pt"
+    imgsz: 960
+    conf_threshold: 0.15
+    tracker_type: bytetrack
+    use_reid: false
+    track_buffer: 30
+
+  - name: y11n_1280_c25_bt
+    model_path: "${WEIGHTS_ROOT:-weights}/yolo11n.pt"
+    imgsz: 1280
+    conf_threshold: 0.25
+    tracker_type: bytetrack
+    use_reid: false
+    track_buffer: 30
+
+  - name: y11n_1280_c15_bt
+    model_path: "${WEIGHTS_ROOT:-weights}/yolo11n.pt"
+    imgsz: 1280
+    conf_threshold: 0.15
+    tracker_type: bytetrack
+    use_reid: false
+    track_buffer: 30
+
+  - name: y11s_1280_c15_bt
+    model_path: "${WEIGHTS_ROOT:-weights}/yolo11s.pt"
+    imgsz: 1280
+    conf_threshold: 0.15
+    tracker_type: bytetrack
+    use_reid: false
+    track_buffer: 30
+
+  - name: y11s_1280_c15_bs_noreid
+    model_path: "${WEIGHTS_ROOT:-weights}/yolo11s.pt"
+    imgsz: 1280
+    conf_threshold: 0.15
+    tracker_type: botsort
+    use_reid: false
+    track_buffer: 45
+
+  - name: y11s_1280_c15_bs_reid
+    model_path: "${WEIGHTS_ROOT:-weights}/yolo11s.pt"
+    imgsz: 1280
+    conf_threshold: 0.15
+    tracker_type: botsort
+    use_reid: true
+    track_buffer: 45
