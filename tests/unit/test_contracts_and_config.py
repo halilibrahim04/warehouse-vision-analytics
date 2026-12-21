@@ -424,6 +424,7 @@ class TestPackagingAndColabCompatibility:
         assert "[-35:]" in code_text
         assert "warehouse_ablation.yaml" in code_text
         assert "benchmark_report.md" in code_text
+        assert "WEIGHTS_ROOT" in code_text
 
     def test_colab_train_notebook_and_3class_benchmark_valid(self) -> None:
         from warehouse_vision.evaluation.benchmark import load_sweep_config
@@ -447,3 +448,4 @@ class TestPackagingAndColabCompatibility:
         assert "prepare-dataset" in train_code
         assert "/content/datasets/warehouse_3class" in train_code
         assert "best.pt" in train_code
+        assert "warehouse_3class_best.pt" in train_code

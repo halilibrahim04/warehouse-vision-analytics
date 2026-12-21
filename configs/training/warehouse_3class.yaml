@@ -4,13 +4,12 @@
 dataset:
   data_root: "${DATA_ROOT:-data}"
   output_dir: "${DATASET_ROOT:-/content/datasets/warehouse_3class}"
-  # Scene-level split prevents frame/background leakage across train and val!
+  # Scene-level split prevents frame/background leakage; Warehouse_021 stays held-out for unseen domain eval
   train_scenes:
     - MTMC_Tracking_2026/train/Warehouse_000
     - MTMC_Tracking_2026/train/Warehouse_001
   val_scenes:
     - MTMC_Tracking_2026/val/Warehouse_020
-    - MTMC_Tracking_2026/val/Warehouse_021
   frame_stride: 30
   max_frames_per_video: 200
   max_cameras_per_scene: 4

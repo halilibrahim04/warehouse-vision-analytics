@@ -177,7 +177,7 @@ class TestTrainingConfigAndRunner:
     def test_repo_warehouse_3class_training_yaml_validates(self) -> None:
         ds_cfg = load_dataset_build_config(TRAIN_CONFIG_YAML)
         assert [Path(s).name for s in ds_cfg.train_scenes] == ["Warehouse_000", "Warehouse_001"]
-        assert [Path(s).name for s in ds_cfg.val_scenes] == ["Warehouse_020", "Warehouse_021"]
+        assert [Path(s).name for s in ds_cfg.val_scenes] == ["Warehouse_020"]
         assert ds_cfg.frame_stride == 30
         assert ds_cfg.min_box_area_px == 400.0
         assert ds_cfg.max_empty_ratio == 0.05
