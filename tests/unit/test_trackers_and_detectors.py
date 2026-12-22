@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 import numpy as np
 import pytest
@@ -151,10 +151,21 @@ class _FakeSingleTrackObject:
     cls: int
 
 
+class _FakeBoxTrackerOptions(TypedDict, total=False):
+    per_class: bool
+    max_age: int
+    det_thresh: float
+
+
 class _FakeBoxMOTByteTrack:
-    def __init__(self, config: _FakeByteTrackConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: _FakeByteTrackConfig | None = None,
+        **kwargs: Unpack[_FakeBoxTrackerOptions],
+    ) -> None:
         assert isinstance(config, _FakeByteTrackConfig)
         self.config = config
+        self.tracker_options = dict(kwargs)
         self.seen_det_shapes: list[tuple[int, ...]] = []
         self.seen_det_dtypes: list[np.dtype[Any]] = []
         self.return_mode = "ndarray8"
@@ -195,11 +206,13 @@ class _FakeBoxMOTBotSort:
         config: _FakeBotSortConfig | None = None,
         *,
         reid: _FakeReIDConfig | None = None,
+        **kwargs: Unpack[_FakeBoxTrackerOptions],
     ) -> None:
         assert isinstance(config, _FakeBotSortConfig)
         assert reid is None or isinstance(reid, _FakeReIDConfig)
         self.config = config
         self.reid = reid
+        self.tracker_options = dict(kwargs)
         self.seen_det_shapes: list[tuple[int, ...]] = []
 
     def update(self, dets: np.ndarray, frame: np.ndarray) -> Any:
@@ -308,10 +321,12 @@ class TestLazyVisionAdapters:
 
         cfg = TrackerConfig(
             tracker_type=TrackerType.BYTETRACK,
+            det_thresh=0.15,
             track_high_thresh=0.55,
             track_low_thresh=0.12,
             match_thresh=0.82,
-            track_buffer=40,
+            track_buffer=45,
+            per_class=True,
             with_reid=False,
             extra_params={"min_hits": 2, "unknown_legacy_kwarg": 123},
         )
@@ -334,8 +349,12 @@ class TestLazyVisionAdapters:
         assert backend.config.track_thresh == pytest.approx(0.55)
         assert backend.config.min_conf == pytest.approx(0.12)
         assert backend.config.match_thresh == pytest.approx(0.82)
-        assert backend.config.max_lost_frames == 40
+        assert backend.config.max_lost_frames == 45
+        assert backend.config.max_age == 45
         assert backend.config.min_hits == 2
+        assert backend.tracker_options["per_class"] is True
+        assert backend.tracker_options["max_age"] == 45
+        assert backend.tracker_options["det_thresh"] == pytest.approx(0.15)
         assert len(trks_0) == 1
         assert trks_0[0].track_id == 42
         assert trks_0[0].class_name == "person"
@@ -369,6 +388,7 @@ class TestLazyVisionAdapters:
             new_track_thresh=0.63,
             match_thresh=0.78,
             track_buffer=45,
+            per_class=False,
             with_reid=False,
             reid_weights="weights/osnet_x0_25_msmt17.pt",
         )
@@ -376,18 +396,24 @@ class TestLazyVisionAdapters:
             cfg,
             class_mapping={0: "person"},
             device="cuda",
+            det_thresh=0.15,
             symbols_loader=_fake_boxmot_symbols,
         )
         trks = adapter.update([_det(200.0, 240.0, frame_index=0)], _frame(0))
         backend = adapter._backend
         assert isinstance(backend, _FakeBoxMOTBotSort)
+        assert backend.config.det_thresh == pytest.approx(0.15)
         assert backend.config.track_high_thresh == pytest.approx(0.52)
         assert backend.config.track_low_thresh == pytest.approx(0.11)
         assert backend.config.new_track_thresh == pytest.approx(0.63)
         assert backend.config.match_thresh == pytest.approx(0.78)
         assert backend.config.max_lost_frames == 45
+        assert backend.config.max_age == 45
         assert backend.config.use_embeddings is False
         assert backend.reid is None
+        assert backend.tracker_options["per_class"] is False
+        assert backend.tracker_options["max_age"] == 45
+        assert backend.tracker_options["det_thresh"] == pytest.approx(0.15)
         assert len(trks) == 1
         assert trks[0].track_id == 99
 

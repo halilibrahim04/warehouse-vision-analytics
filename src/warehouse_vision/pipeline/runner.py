@@ -17,7 +17,12 @@ from warehouse_vision.contracts.models import (
 )
 from warehouse_vision.detectors.base import BaseDetector
 from warehouse_vision.detectors.factory import create_detector
-from warehouse_vision.evaluation.ground_truth import MOTBox, load_ground_truth, resolve_camera_id
+from warehouse_vision.evaluation.ground_truth import (
+    MOTBox,
+    load_camera_calibration,
+    load_ground_truth,
+    resolve_camera_id,
+)
 from warehouse_vision.evaluation.mot_metrics import evaluate_mot
 from warehouse_vision.io.video_source import BaseFrameSource, create_frame_source
 from warehouse_vision.io.video_writer import BaseVideoWriter, OpenCVVideoWriter
@@ -173,11 +178,35 @@ class PipelineRunner:
             config.tracker,
             class_mapping=config.detector.class_mapping,
             device=config.detector.device,
+            det_thresh=config.detector.confidence_threshold,
             scenario=scenario,
         )
+        homography = None
+        scale_factor = 1.0
+        cal_candidate = (
+            Path(config.calibration_path)
+            if config.calibration_path
+            else (
+                ground_truth_path.parent / "calibration.json"
+                if ground_truth_path is not None
+                else None
+            )
+        )
+        if cal_candidate is not None and cal_candidate.is_file() and config.proximity_rules:
+            cal_cam = self._resolve_gt_camera_id() or config.camera_id
+            try:
+                cal_info = load_camera_calibration(cal_candidate, cal_cam)
+                homography = cal_info.homography
+                scale_factor = cal_info.scale_factor if cal_info.scale_factor is not None else 1.0
+            except (KeyError, ValueError):
+                homography = None
+
         self._analytics = analytics or AnalyticsEngine(
             camera_id=config.camera_id,
             zones=config.zones,
+            proximity_rules=config.proximity_rules,
+            homography=homography,
+            scale_factor=scale_factor,
         )
         self._reporter = reporter or EventReportWriter(config.output)
         self._renderer = renderer
@@ -386,6 +415,7 @@ class PipelineRunner:
                     str(self._ground_truth_path) if self._ground_truth_path is not None else None
                 ),
                 mot_metrics=mot_summary_for_report,
+                proximity_summary=self._analytics.get_proximity_summary(),
                 annotated_video_filename=annotated_video_name,
             )
         finally:

@@ -309,6 +309,8 @@ class TestConfigLoaderAndSamples:
             "retail_dwell.yaml",
             "warehouse_020.yaml",
             "warehouse_026.yaml",
+            "warehouse_020_3class.yaml",
+            "warehouse_026_3class.yaml",
         ],
     )
     def test_all_sample_yaml_configs_load_cleanly(self, yaml_name: str) -> None:
@@ -422,3 +424,38 @@ class TestPackagingAndColabCompatibility:
         assert "[-35:]" in code_text
         assert "warehouse_ablation.yaml" in code_text
         assert "benchmark_report.md" in code_text
+        assert "WEIGHTS_ROOT" in code_text
+
+    def test_colab_train_notebook_and_3class_benchmark_valid(self) -> None:
+        from warehouse_vision.evaluation.benchmark import load_sweep_config
+
+        sweep = load_sweep_config(
+            REPO_ROOT / "configs" / "benchmarks" / "warehouse_3class_eval.yaml"
+        )
+        assert len(sweep.resolved_experiments()) >= 4
+
+        train_nb = json.loads(
+            (REPO_ROOT / "notebooks" / "colab_train.ipynb").read_text(encoding="utf-8")
+        )
+        train_code = "\n".join(
+            "".join(cell.get("source", []))
+            for cell in train_nb["cells"]
+            if cell.get("cell_type") == "code"
+        )
+        assert ".[vision]" in train_code
+        assert "only-if-needed" in train_code
+        assert "torch.cuda.is_available()" in train_code
+        assert "prepare-dataset" in train_code
+        assert "/content/datasets/warehouse_3class" in train_code
+        assert "best.pt" in train_code
+        assert "warehouse_3class_best.pt" in train_code
+        assert "PYTHONUNBUFFERED" in train_code
+        assert "PROGRESS_LOG_INTERVAL_SEC = 60" in train_code
+        assert "stream_subprocess_output" in train_code
+        assert "Drive" in train_code
+        assert "F5" in train_code
+        assert "--imgsz" in train_code
+        assert "--batch" in train_code
+        assert "--cache" in train_code
+        assert "--workers" in train_code
+        assert 'CACHE = "disk"' in train_code
