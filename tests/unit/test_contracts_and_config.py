@@ -450,8 +450,10 @@ class TestPackagingAndColabCompatibility:
         assert "best.pt" in train_code
         assert "warehouse_3class_best.pt" in train_code
         assert "PYTHONUNBUFFERED" in train_code
-        assert "subprocess.Popen" in train_code
-        assert "sys.stdout.flush()" in train_code
+        assert "PROGRESS_LOG_INTERVAL_SEC = 60" in train_code
+        assert "stream_subprocess_output" in train_code
+        assert "Drive" in train_code
+        assert "F5" in train_code
         assert "--imgsz" in train_code
         assert "--batch" in train_code
         assert "--cache" in train_code
