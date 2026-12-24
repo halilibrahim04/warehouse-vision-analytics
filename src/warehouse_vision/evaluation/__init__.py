@@ -23,6 +23,7 @@ from warehouse_vision.evaluation.ground_truth import (
 )
 from warehouse_vision.evaluation.mot_metrics import (
     MOTMetricsResult,
+    compute_macro_mot_metrics,
     evaluate_mot,
     evaluate_mot_by_class,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "GroundTruthData",
     "MOTBox",
     "MOTMetricsResult",
+    "compute_macro_mot_metrics",
     "evaluate_mot",
     "evaluate_mot_by_class",
     "load_aicity_ground_truth",

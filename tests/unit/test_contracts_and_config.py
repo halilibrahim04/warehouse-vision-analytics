@@ -432,7 +432,9 @@ class TestPackagingAndColabCompatibility:
         sweep = load_sweep_config(
             REPO_ROOT / "configs" / "benchmarks" / "warehouse_3class_eval.yaml"
         )
-        assert len(sweep.resolved_experiments()) >= 4
+        assert len(sweep.resolved_experiments()) == 2
+        for scene in sweep.scenes:
+            assert scene.cameras == ["Camera_0000.mp4", "Camera_0001.mp4", "Camera_0002.mp4"]
 
         train_nb = json.loads(
             (REPO_ROOT / "notebooks" / "colab_train.ipynb").read_text(encoding="utf-8")
@@ -454,6 +456,12 @@ class TestPackagingAndColabCompatibility:
         assert "stream_subprocess_output" in train_code
         assert "Drive" in train_code
         assert "F5" in train_code
+        assert 'BASE_MODEL = "yolo11s.pt"' in train_code
+        assert "FRAME_STRIDE = 45" in train_code
+        assert "PATIENCE = 30" in train_code
+        assert "IMGSZ = 1280" in train_code
+        assert "--base-model" in train_code
+        assert "--patience" in train_code
         assert "--imgsz" in train_code
         assert "--batch" in train_code
         assert "--cache" in train_code

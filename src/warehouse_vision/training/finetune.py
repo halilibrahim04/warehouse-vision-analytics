@@ -90,25 +90,26 @@ class TrainingConfig(BaseModel):
     )
     run_name: str = Field(default="yolo11s_warehouse_3class", min_length=1)
     epochs: int = Field(default=50, ge=1)
-    imgsz: int = Field(default=960, ge=320)
+    imgsz: int = Field(default=1280, ge=320)
     batch: int | float = Field(default=0.80)
     device: str = Field(default="auto", min_length=1)
     cache: CacheOption = Field(default="disk")
     workers: int = Field(default=4, ge=0)
     amp: bool = True
-    patience: int = Field(default=15, ge=1)
+    patience: int = Field(default=30, ge=0)
     seed: int = 42
     lr0: float = Field(default=0.005, gt=0.0)
     cos_lr: bool = True
     freeze: int | None = Field(default=None, ge=0)
-    # Lighting and scale robustness augmentations (targeting Warehouse_021 domain shift)
-    hsv_h: float = Field(default=0.025, ge=0.0, le=1.0)
+    # Strong lighting/color/scale augmentations for Warehouse_021 domain robustness
+    hsv_h: float = Field(default=0.10, ge=0.0, le=1.0)
     hsv_s: float = Field(default=0.70, ge=0.0, le=1.0)
-    hsv_v: float = Field(default=0.55, ge=0.0, le=1.0)
-    scale: float = Field(default=0.55, ge=0.0, le=1.0)
+    hsv_v: float = Field(default=0.60, ge=0.0, le=1.0)
+    scale: float = Field(default=0.60, ge=0.0, le=1.0)
     translate: float = Field(default=0.10, ge=0.0, le=1.0)
     fliplr: float = Field(default=0.50, ge=0.0, le=1.0)
     mosaic: float = Field(default=0.80, ge=0.0, le=1.0)
+    mixup: float = Field(default=0.05, ge=0.0, le=1.0)
     close_mosaic: int = Field(default=10, ge=0)
     export_onnx: bool = False
     onnx_opset: int = Field(default=17, ge=11)
@@ -242,10 +243,12 @@ def _extract_training_metrics(results: Any) -> dict[str, Any]:
 def run_finetune(
     config: TrainingConfig,
     *,
+    base_model_override: str | None = None,
     dataset_yaml_override: Path | None = None,
     output_dir_override: Path | None = None,
     device_override: str | None = None,
     epochs_override: int | None = None,
+    patience_override: int | None = None,
     imgsz_override: int | None = None,
     batch_override: int | float | str | None = None,
     cache_override: CacheOption | str | bool | None = None,
@@ -261,8 +264,17 @@ def run_finetune(
     out_dir = Path(output_dir_override or config.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    resolved_base_model = (
+        base_model_override.strip() if base_model_override is not None else config.base_model
+    )
+    if not resolved_base_model:
+        raise ValueError("base_model must not be blank")
+
     resolved_device = _resolve_device(device_override or config.device)
     epochs = epochs_override if epochs_override is not None else config.epochs
+    patience = patience_override if patience_override is not None else config.patience
+    if patience < 0:
+        raise ValueError(f"patience must be >= 0, got {patience}")
     imgsz = imgsz_override if imgsz_override is not None else config.imgsz
     batch: int | float = (
         parse_batch_value(batch_override) if batch_override is not None else config.batch
@@ -276,7 +288,7 @@ def run_finetune(
     export_onnx = export_onnx_override if export_onnx_override is not None else config.export_onnx
 
     if model_loader is not None:
-        model = model_loader(config.base_model)
+        model = model_loader(resolved_base_model)
     else:
         try:
             from ultralytics import YOLO
@@ -285,7 +297,7 @@ def run_finetune(
                 "Fine-tuning requires optional [vision] dependencies (`ultralytics`). "
                 'Install them in your GPU environment via `pip install -e ".[vision]"`.'
             ) from exc
-        model = YOLO(config.base_model)
+        model = YOLO(resolved_base_model)
 
     train_kwargs: dict[str, Any] = {
         "data": str(dataset_yaml),
@@ -296,7 +308,7 @@ def run_finetune(
         "cache": cache,
         "workers": workers,
         "amp": config.amp,
-        "patience": config.patience,
+        "patience": patience,
         "seed": config.seed,
         "lr0": config.lr0,
         "cos_lr": config.cos_lr,
@@ -307,6 +319,7 @@ def run_finetune(
         "translate": config.translate,
         "fliplr": config.fliplr,
         "mosaic": config.mosaic,
+        "mixup": config.mixup,
         "close_mosaic": config.close_mosaic,
         "project": str(out_dir / "ultralytics_runs"),
         "name": config.run_name,
@@ -347,11 +360,12 @@ def run_finetune(
 
     summary: dict[str, Any] = {
         "generated_at_utc": datetime.now(UTC).isoformat(),
-        "base_model": config.base_model,
+        "base_model": resolved_base_model,
         "dataset_yaml": str(dataset_yaml),
         "run_name": config.run_name,
         "device": resolved_device,
         "epochs": epochs,
+        "patience": patience,
         "imgsz": imgsz,
         "batch": batch,
         "cache": cache,
@@ -365,6 +379,7 @@ def run_finetune(
             "translate": config.translate,
             "fliplr": config.fliplr,
             "mosaic": config.mosaic,
+            "mixup": config.mixup,
             "close_mosaic": config.close_mosaic,
         },
         "metrics": metrics,

@@ -7,7 +7,11 @@ import math
 import pytest
 
 from warehouse_vision.evaluation.ground_truth import MOTBox
-from warehouse_vision.evaluation.mot_metrics import evaluate_mot, evaluate_mot_by_class
+from warehouse_vision.evaluation.mot_metrics import (
+    compute_macro_mot_metrics,
+    evaluate_mot,
+    evaluate_mot_by_class,
+)
 
 _BOX_A = (100.0, 100.0, 200.0, 200.0)  # 100x100 box
 _BOX_B = (400.0, 100.0, 500.0, 200.0)  # disjoint 100x100 box
@@ -221,3 +225,52 @@ class TestHandVerifiedMOTMetrics:
         # Auto-discovered classes return sorted keys when `classes=None`.
         discovered = evaluate_mot_by_class(gt, pred)
         assert list(discovered.keys()) == ["forklift", "pallet_truck", "person"]
+
+    def test_empty_gt_class_absent_returns_none_and_false_positive_penalized(self) -> None:
+        """GT=0 & Pred=0 yields None (not 1.0); GT=0 & Pred>0 yields Precision=0.0 penalty."""
+        gt = {f: [_box(f, 1, _BOX_A, class_name="person")] for f in range(5)}
+        pred = {
+            f: [
+                _box(f, 1, _BOX_A, class_name="person"),
+                *([_box(f, 99, _BOX_B, class_name="forklift")] if f < 3 else []),
+            ]
+            for f in range(5)
+        }
+
+        by_cls = evaluate_mot_by_class(
+            gt,
+            pred,
+            classes=["person", "forklift", "pallet_truck"],
+        )
+
+        # Absent class (GT=0, Pred=0) -> None in result and JSON dict (never 1.0000).
+        absent = by_cls["pallet_truck"]
+        assert absent.num_gt == 0
+        assert absent.num_pred == 0
+        assert absent.hota is None
+        assert absent.deta is None
+        assert absent.assa is None
+        assert absent.idf1 is None
+        assert absent.mota is None
+        assert absent.precision is None
+        assert absent.recall is None
+        absent_dict = absent.to_dict()
+        assert absent_dict["hota"] is None
+        assert absent_dict["precision"] is None
+
+        # False-positive-only class (GT=0, Pred>0) -> penalized Precision=0.0, HOTA=0.0.
+        fp_only = by_cls["forklift"]
+        assert fp_only.num_gt == 0
+        assert fp_only.num_pred == 3
+        assert fp_only.num_fp == 3
+        assert fp_only.precision == pytest.approx(0.0)
+        assert fp_only.recall == pytest.approx(0.0)
+        assert fp_only.hota == pytest.approx(0.0)
+        assert fp_only.mota == pytest.approx(0.0)
+
+        # Macro average excludes empty-GT classes (`forklift` and `pallet_truck`).
+        macro = compute_macro_mot_metrics(by_cls)
+        assert macro["evaluated_classes"] == ["person"]
+        assert macro["excluded_empty_gt_classes"] == ["forklift", "pallet_truck"]
+        assert macro["hota"] == pytest.approx(1.0)
+        assert macro["precision"] == pytest.approx(1.0)

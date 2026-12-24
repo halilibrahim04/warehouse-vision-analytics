@@ -13,10 +13,12 @@ from warehouse_vision.contracts.models import TrackerType
 from warehouse_vision.evaluation.benchmark import (
     BenchmarkExperimentSpec,
     BenchmarkGridSpec,
+    BenchmarkRow,
     BenchmarkRunner,
     BenchmarkSceneSpec,
     BenchmarkSweepConfig,
     load_sweep_config,
+    render_benchmark_markdown,
 )
 from warehouse_vision.pipeline.runner import apply_runtime_overrides
 from warehouse_vision.reporting.sinks import LatencyStats
@@ -86,37 +88,129 @@ class TestBenchmarkSweepAndRunner:
             REPO_ROOT / "configs" / "benchmarks" / "warehouse_3class_eval.yaml"
         )
         exps_3c = {e.name: e for e in eval_3c.resolved_experiments()}
-        assert "ft3c_960_c20_bs_strict" in exps_3c
-        assert "ft3c_960_c20_bs_tuned" in exps_3c
-        assert "ft3c_960_c15_bs_tuned" in exps_3c
-        assert exps_3c["ft3c_960_c20_bs_strict"].track_high_thresh == pytest.approx(0.45)
-        assert exps_3c["ft3c_960_c20_bs_strict"].new_track_thresh == pytest.approx(0.55)
-        assert exps_3c["ft3c_960_c20_bs_tuned"].track_high_thresh == pytest.approx(0.30)
-        assert exps_3c["ft3c_960_c20_bs_tuned"].new_track_thresh == pytest.approx(0.35)
+        assert set(exps_3c.keys()) == {"ft3c_1280_c15_bs_tuned", "ft3c_960_c15_bs_tuned"}
+        for exp in exps_3c.values():
+            assert exp.tracker_type == TrackerType.BOTSORT
+            assert exp.use_reid is False
+            assert exp.conf_threshold == pytest.approx(0.15)
+            assert exp.track_high_thresh == pytest.approx(0.25)
+            assert exp.new_track_thresh == pytest.approx(0.30)
+        for scene in eval_3c.scenes:
+            assert scene.cameras == ["Camera_0000.mp4", "Camera_0001.mp4", "Camera_0002.mp4"]
 
     def test_apply_runtime_overrides_syncs_tracker_det_thresh_and_thresholds(self) -> None:
-        cfg = load_config(REPO_ROOT / "configs" / "warehouse_020_3class.yaml")
-        assert cfg.tracker.track_high_thresh == pytest.approx(0.30)
-        assert cfg.tracker.new_track_thresh == pytest.approx(0.35)
-        assert cfg.tracker.det_thresh == pytest.approx(0.20)
-        assert cfg.tracker.per_class is True
-        assert cfg.tracker.track_buffer == 45
+        for cfg_name in ("warehouse_020_3class.yaml", "warehouse_026_3class.yaml"):
+            cfg = load_config(REPO_ROOT / "configs" / cfg_name)
+            assert cfg.detector.imgsz == 1280
+            assert cfg.detector.confidence_threshold == pytest.approx(0.15)
+            assert cfg.tracker.tracker_type == TrackerType.BOTSORT
+            assert cfg.tracker.with_reid is False
+            assert cfg.tracker.det_thresh == pytest.approx(0.15)
+            assert cfg.tracker.track_high_thresh == pytest.approx(0.25)
+            assert cfg.tracker.new_track_thresh == pytest.approx(0.30)
+            assert cfg.tracker.per_class is True
+            assert cfg.tracker.track_buffer == 45
 
+        cfg = load_config(REPO_ROOT / "configs" / "warehouse_020_3class.yaml")
         synced = apply_runtime_overrides(
             cfg,
-            detector_conf_threshold=0.15,
-            tracker_high_thresh=0.25,
-            tracker_new_track_thresh=0.30,
+            detector_conf_threshold=0.20,
+            tracker_high_thresh=0.30,
+            tracker_new_track_thresh=0.35,
         )
-        assert synced.detector.confidence_threshold == pytest.approx(0.15)
-        assert synced.tracker.det_thresh == pytest.approx(0.15)
-        assert synced.tracker.track_high_thresh == pytest.approx(0.25)
-        assert synced.tracker.new_track_thresh == pytest.approx(0.30)
+        assert synced.detector.confidence_threshold == pytest.approx(0.20)
+        assert synced.tracker.det_thresh == pytest.approx(0.20)
+        assert synced.tracker.track_high_thresh == pytest.approx(0.30)
+        assert synced.tracker.new_track_thresh == pytest.approx(0.35)
 
         # Lowering track_high_thresh below track_low_thresh clamps low thresh cleanly.
         clamped = apply_runtime_overrides(cfg, tracker_high_thresh=0.05)
         assert clamped.tracker.track_high_thresh == pytest.approx(0.05)
         assert clamped.tracker.track_low_thresh == pytest.approx(0.05)
+
+    def test_render_benchmark_markdown_handles_absent_and_fp_only_classes(self) -> None:
+        sweep = BenchmarkSweepConfig(
+            name="absent_class_display_test",
+            scenes=[
+                BenchmarkSceneSpec(
+                    name="Warehouse_020_3Class",
+                    base_config="configs/warehouse_020_3class.yaml",
+                    source="warehouse_mixed_demo",
+                )
+            ],
+            experiments=[BenchmarkExperimentSpec(name="exp1")],
+        )
+        row = BenchmarkRow(
+            rank=1,
+            experiment="exp1",
+            scene="Warehouse_020_3Class",
+            camera_id="Camera_0000",
+            status="ok",
+            model_path="warehouse_3class_best.pt",
+            imgsz=1280,
+            conf_threshold=0.15,
+            tracker_type="botsort",
+            use_reid=False,
+            track_buffer=45,
+            track_high_thresh=0.25,
+            new_track_thresh=0.30,
+            hota=0.70,
+            deta=0.70,
+            assa=0.70,
+            idf1=0.80,
+            mota=0.75,
+            idsw=1,
+            precision=0.95,
+            recall=0.78,
+            steady_avg_fps=30.0,
+            steady_mean_frame_latency_ms=33.3,
+            per_class={
+                "person": {
+                    "hota": 0.72,
+                    "deta": 0.71,
+                    "assa": 0.73,
+                    "idf1": 0.83,
+                    "mota": 0.78,
+                    "idsw": 1,
+                    "precision": 0.99,
+                    "recall": 0.79,
+                    "num_gt": 100,
+                    "num_pred": 80,
+                },
+                "forklift": {
+                    "hota": 0.0,
+                    "deta": 0.0,
+                    "assa": 0.0,
+                    "idf1": 0.0,
+                    "mota": 0.0,
+                    "idsw": 0,
+                    "precision": 0.0,
+                    "recall": 0.0,
+                    "num_gt": 0,
+                    "num_pred": 5,
+                },
+                "pallet_truck": {
+                    "hota": None,
+                    "deta": None,
+                    "assa": None,
+                    "idf1": None,
+                    "mota": None,
+                    "idsw": 0,
+                    "precision": None,
+                    "recall": None,
+                    "num_gt": 0,
+                    "num_pred": 0,
+                },
+            },
+        )
+        md = render_benchmark_markdown(sweep, [row], device="cuda")
+        assert "| pallet_truck | - | - | - | - | - | - | - | - | 0 | 0 |" in md
+        expected_fp_row = (
+            "| forklift | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 "
+            "| 0 | 0.0000 | 0.0000 | 0 | 5 |"
+        )
+        assert expected_fp_row in md
+        assert "pallet_truck | 1.0000" not in md
 
     def test_synthetic_sweep_produces_json_csv_markdown_and_fallback_gt(
         self, tmp_path: Path

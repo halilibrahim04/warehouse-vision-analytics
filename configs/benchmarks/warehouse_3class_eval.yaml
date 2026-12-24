@@ -16,6 +16,8 @@ scenes:
     videos_dir: MTMC_Tracking_2026/val/Warehouse_020/videos
     cameras:
       - Camera_0000.mp4
+      - Camera_0001.mp4
+      - Camera_0002.mp4
     ground_truth: MTMC_Tracking_2026/val/Warehouse_020/ground_truth.json
     enabled: true
 
@@ -24,42 +26,13 @@ scenes:
     videos_dir: MTMC_Tracking_2026/val/Warehouse_021/videos
     cameras:
       - Camera_0000.mp4
+      - Camera_0001.mp4
+      - Camera_0002.mp4
     ground_truth: MTMC_Tracking_2026/val/Warehouse_021/ground_truth.json
     fallback_ground_truth: MTMC_Tracking_2026/val/Warehouse_020/ground_truth.json
     enabled: true
 
 experiments:
-  # Strict threshold baseline (0.45/0.55) for direct A/B comparison against tuned thresholds
-  - name: ft3c_960_c20_bs_strict
-    model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
-    imgsz: 960
-    conf_threshold: 0.20
-    tracker_type: botsort
-    use_reid: false
-    track_buffer: 45
-    track_high_thresh: 0.45
-    new_track_thresh: 0.55
-
-  - name: ft3c_960_c20_bs_tuned
-    model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
-    imgsz: 960
-    conf_threshold: 0.20
-    tracker_type: botsort
-    use_reid: false
-    track_buffer: 45
-    track_high_thresh: 0.30
-    new_track_thresh: 0.35
-
-  - name: ft3c_960_c15_bs_tuned
-    model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
-    imgsz: 960
-    conf_threshold: 0.15
-    tracker_type: botsort
-    use_reid: false
-    track_buffer: 45
-    track_high_thresh: 0.25
-    new_track_thresh: 0.30
-
   - name: ft3c_1280_c15_bs_tuned
     model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
     imgsz: 1280
@@ -70,22 +43,12 @@ experiments:
     track_high_thresh: 0.25
     new_track_thresh: 0.30
 
-  - name: ft3c_960_c15_bt_tuned
+  - name: ft3c_960_c15_bs_tuned
     model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
     imgsz: 960
     conf_threshold: 0.15
-    tracker_type: bytetrack
-    use_reid: false
-    track_buffer: 45
-    track_high_thresh: 0.25
-    new_track_thresh: 0.30
-
-  - name: ft3c_1280_c15_bs_reid_tuned
-    model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
-    imgsz: 1280
-    conf_threshold: 0.15
     tracker_type: botsort
-    use_reid: true
+    use_reid: false
     track_buffer: 45
     track_high_thresh: 0.25
     new_track_thresh: 0.30

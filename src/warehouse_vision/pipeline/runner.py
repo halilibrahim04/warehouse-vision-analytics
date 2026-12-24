@@ -23,7 +23,11 @@ from warehouse_vision.evaluation.ground_truth import (
     load_ground_truth,
     resolve_camera_id,
 )
-from warehouse_vision.evaluation.mot_metrics import evaluate_mot, evaluate_mot_by_class
+from warehouse_vision.evaluation.mot_metrics import (
+    compute_macro_mot_metrics,
+    evaluate_mot,
+    evaluate_mot_by_class,
+)
 from warehouse_vision.io.video_source import BaseFrameSource, create_frame_source
 from warehouse_vision.io.video_writer import BaseVideoWriter, OpenCVVideoWriter
 from warehouse_vision.presentation.overlay import OverlayRenderer
@@ -390,10 +394,12 @@ class PipelineRunner:
                 per_class_dict = {
                     cls_name: res.to_dict() for cls_name, res in per_class_results.items()
                 }
+                per_class_macro = compute_macro_mot_metrics(per_class_results)
                 mot_dict = mot_result.to_dict()
                 metrics_payload = {
                     **mot_dict,
                     "per_class": per_class_dict,
+                    "per_class_macro": per_class_macro,
                     "camera_id": gt_data.camera_id or self._config.camera_id,
                     "ground_truth_path": str(self._ground_truth_path),
                     "ground_truth_format": gt_data.source_format,
@@ -433,6 +439,7 @@ class PipelineRunner:
                         }
                         for cls_name, cls_metrics in per_class_dict.items()
                     },
+                    "per_class_macro": per_class_macro,
                     "avg_fps": avg_fps,
                     "mean_frame_latency_ms": latency_summary["total_mean_ms"],
                     "steady_avg_fps": latency_summary["steady_avg_fps"],

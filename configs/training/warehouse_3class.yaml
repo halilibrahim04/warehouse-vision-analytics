@@ -1,23 +1,26 @@
-# AI City MTMC_Tracking_2026 -> 3-Class Warehouse YOLO Fine-Tuning Config (Tesla T4 16GB tuned)
+# AI City MTMC_Tracking_2026 -> 3-Class Warehouse YOLO Fine-Tuning Config (Round 3: 1280px domain-robust)
 # Classes: 0: person, 1: forklift, 2: pallet_truck
 
 dataset:
   data_root: "${DATA_ROOT:-data}"
   output_dir: "${DATASET_ROOT:-/content/datasets/warehouse_3class}"
-  # Scene-level split prevents frame/background leakage; Warehouse_021 stays held-out for unseen domain eval
+  # 11-scene train split (including Warehouse_005 & Warehouse_007 lighting pairs).
+  # Warehouse_021 stays strictly held-out from both train and val for unseen domain testing.
   train_scenes:
     - MTMC_Tracking_2026/train/Warehouse_000
     - MTMC_Tracking_2026/train/Warehouse_001
     - MTMC_Tracking_2026/train/Warehouse_002
     - MTMC_Tracking_2026/train/Warehouse_003
     - MTMC_Tracking_2026/train/Warehouse_004
+    - MTMC_Tracking_2026/train/Warehouse_005
     - MTMC_Tracking_2026/train/Warehouse_006
+    - MTMC_Tracking_2026/train/Warehouse_007
     - MTMC_Tracking_2026/train/Warehouse_017
     - MTMC_Tracking_2026/train/Warehouse_018
     - MTMC_Tracking_2026/train/Warehouse_019
   val_scenes:
     - MTMC_Tracking_2026/val/Warehouse_020
-  frame_stride: 30
+  frame_stride: 45
   max_frames_per_video: 200
   max_cameras_per_scene: 4
   min_box_area_px: 400.0
@@ -32,7 +35,7 @@ training:
   output_dir: "${OUTPUT_ROOT:-outputs}/training/warehouse_3class"
   run_name: "yolo11s_warehouse_3class"
   epochs: 50
-  imgsz: 960
+  imgsz: 1280
   # Accepts positive int, -1 (Ultralytics auto), or float in (0, 1] for auto-VRAM fill
   batch: 0.80
   device: "auto"
@@ -40,18 +43,19 @@ training:
   cache: "disk"
   workers: 4
   amp: true
-  patience: 15
+  patience: 30
   seed: 42
   lr0: 0.005
   cos_lr: true
-  # Strong lighting/color/scale augmentations for Warehouse_021 domain robustness
-  hsv_h: 0.025
+  # Strong lighting/color/scale/mixup augmentations to break forklift color memorization
+  hsv_h: 0.10
   hsv_s: 0.70
-  hsv_v: 0.55
-  scale: 0.55
+  hsv_v: 0.60
+  scale: 0.60
   translate: 0.10
   fliplr: 0.50
   mosaic: 0.80
+  mixup: 0.05
   close_mosaic: 10
   export_onnx: false
   onnx_opset: 17

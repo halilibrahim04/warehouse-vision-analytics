@@ -274,31 +274,45 @@ class TestDatasetBuilder:
 class TestTrainingConfigAndRunner:
     def test_repo_warehouse_3class_training_yaml_validates(self) -> None:
         ds_cfg = load_dataset_build_config(TRAIN_CONFIG_YAML)
-        assert [Path(s).name for s in ds_cfg.train_scenes] == [
+        train_names = [Path(s).name for s in ds_cfg.train_scenes]
+        val_names = [Path(s).name for s in ds_cfg.val_scenes]
+        assert train_names == [
             "Warehouse_000",
             "Warehouse_001",
             "Warehouse_002",
             "Warehouse_003",
             "Warehouse_004",
+            "Warehouse_005",
             "Warehouse_006",
+            "Warehouse_007",
             "Warehouse_017",
             "Warehouse_018",
             "Warehouse_019",
         ]
-        assert [Path(s).name for s in ds_cfg.val_scenes] == ["Warehouse_020"]
-        assert ds_cfg.frame_stride == 30
+        assert val_names == ["Warehouse_020"]
+        assert "Warehouse_021" not in train_names
+        assert "Warehouse_021" not in val_names
+        assert ds_cfg.frame_stride == 45
+        assert ds_cfg.max_frames_per_video == 200
         assert ds_cfg.min_box_area_px == 400.0
         assert ds_cfg.max_empty_ratio == 0.05
         assert ds_cfg.require_all_classes_in_train is True
 
         tr_cfg = load_training_config(TRAIN_CONFIG_YAML)
         assert tr_cfg.base_model == "yolo11s.pt"
-        assert tr_cfg.imgsz == 960
+        assert tr_cfg.epochs == 50
+        assert tr_cfg.patience == 30
+        assert tr_cfg.close_mosaic == 10
+        assert tr_cfg.imgsz == 1280
         assert tr_cfg.amp is True
         assert tr_cfg.batch == pytest.approx(0.80)
         assert tr_cfg.cache == "disk"
         assert tr_cfg.workers == 4
-        assert tr_cfg.hsv_v >= 0.4
+        assert tr_cfg.hsv_h == pytest.approx(0.10)
+        assert tr_cfg.hsv_s == pytest.approx(0.70)
+        assert tr_cfg.hsv_v == pytest.approx(0.60)
+        assert tr_cfg.scale == pytest.approx(0.60)
+        assert tr_cfg.mixup == pytest.approx(0.05)
 
     def test_training_config_batch_cache_and_workers_validation(self) -> None:
         # Valid batch modes: positive int, -1, float VRAM fraction in (0, 1], "auto"
@@ -415,22 +429,37 @@ class TestTrainingConfigAndRunner:
         assert summary["metrics"]["mAP50_95"] == pytest.approx(0.62)
         assert set(summary["metrics"]["per_class"].keys()) == {"person", "forklift", "pallet_truck"}
 
-        # Verify float auto-VRAM batch, cache="ram"/False, and workers forward to train().
+        # Verify base_model, patience, float auto-VRAM batch, mixup, cache, and workers forward.
         captured_train_kwargs.clear()
-        run_finetune(
+        loaded_models: list[str] = []
+
+        def _tracking_loader(weight_name: str) -> _FakeYOLO:
+            loaded_models.append(weight_name)
+            return _FakeYOLO()
+
+        vram_res = run_finetune(
             tr_cfg,
+            base_model_override="yolo11m.pt",
             dataset_yaml_override=ds_yaml,
             output_dir_override=tmp_path / "train_out_vram",
             device_override="cpu",
             epochs_override=2,
+            patience_override=25,
             batch_override=0.80,
             cache_override="ram",
             workers_override=6,
-            model_loader=lambda _w: _FakeYOLO(),
+            model_loader=_tracking_loader,
         )
+        assert loaded_models == ["yolo11m.pt"]
         assert captured_train_kwargs["batch"] == pytest.approx(0.80)
         assert captured_train_kwargs["cache"] == "ram"
         assert captured_train_kwargs["workers"] == 6
+        assert captured_train_kwargs["patience"] == 25
+        assert captured_train_kwargs["mixup"] == pytest.approx(0.05)
+        vram_summary = json.loads(vram_res.summary_json_path.read_text(encoding="utf-8"))
+        assert vram_summary["base_model"] == "yolo11m.pt"
+        assert vram_summary["patience"] == 25
+        assert vram_summary["augmentations"]["mixup"] == pytest.approx(0.05)
 
         captured_train_kwargs.clear()
         run_finetune(
@@ -461,11 +490,15 @@ class TestTrainingConfigAndRunner:
         monkeypatch.setattr("warehouse_vision.cli.run_finetune", _fake_run_finetune)
         execute_train(
             config=TRAIN_CONFIG_YAML,
+            base_model="yolo11m.pt",
             out=tmp_path / "out",
+            patience=20,
             batch="0.80",
             cache="false",
             workers=6,
         )
+        assert captured["base_model_override"] == "yolo11m.pt"
+        assert captured["patience_override"] == 20
         assert captured["batch_override"] == pytest.approx(0.80)
         assert captured["cache_override"] is False
         assert captured["workers_override"] == 6

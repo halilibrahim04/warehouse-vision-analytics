@@ -12,9 +12,9 @@ detector:
   detector_type: yolo
   model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
   device: auto
-  confidence_threshold: 0.20
+  confidence_threshold: 0.15
   iou_threshold: 0.45
-  imgsz: 960
+  imgsz: 1280
   class_mapping:
     0: person
     1: forklift
@@ -26,10 +26,10 @@ detector:
 
 tracker:
   tracker_type: botsort
-  det_thresh: 0.20
-  track_high_thresh: 0.30
+  det_thresh: 0.15
+  track_high_thresh: 0.25
   track_low_thresh: 0.10
-  new_track_thresh: 0.35
+  new_track_thresh: 0.30
   match_thresh: 0.80
   track_buffer: 45
   per_class: true

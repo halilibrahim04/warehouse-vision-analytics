@@ -18,19 +18,23 @@ _EPS = 1e-9
 
 @dataclass(frozen=True)
 class MOTMetricsResult:
-    """Complete multi-object tracking evaluation result."""
+    """Complete multi-object tracking evaluation result.
 
-    hota: float
-    deta: float
-    assa: float
-    loca: float
-    idf1: float
-    idp: float
-    idr: float
-    mota: float
+    Ratio metrics are `None` (JSON `null`, Markdown `"-"`) when both `num_gt == 0`
+    and `num_pred == 0` so absent classes are never reported as `1.0000`.
+    """
+
+    hota: float | None
+    deta: float | None
+    assa: float | None
+    loca: float | None
+    idf1: float | None
+    idp: float | None
+    idr: float | None
+    mota: float | None
     idsw: int
-    precision: float
-    recall: float
+    precision: float | None
+    recall: float | None
     num_frames: int
     num_gt: int
     num_pred: int
@@ -40,18 +44,21 @@ class MOTMetricsResult:
     iou_threshold: float
 
     def to_dict(self) -> dict[str, Any]:
+        def _round_opt(val: float | None) -> float | None:
+            return round(val, 6) if val is not None else None
+
         return {
-            "hota": round(self.hota, 6),
-            "deta": round(self.deta, 6),
-            "assa": round(self.assa, 6),
-            "loca": round(self.loca, 6),
-            "idf1": round(self.idf1, 6),
-            "idp": round(self.idp, 6),
-            "idr": round(self.idr, 6),
-            "mota": round(self.mota, 6),
+            "hota": _round_opt(self.hota),
+            "deta": _round_opt(self.deta),
+            "assa": _round_opt(self.assa),
+            "loca": _round_opt(self.loca),
+            "idf1": _round_opt(self.idf1),
+            "idp": _round_opt(self.idp),
+            "idr": _round_opt(self.idr),
+            "mota": _round_opt(self.mota),
             "idsw": self.idsw,
-            "precision": round(self.precision, 6),
-            "recall": round(self.recall, 6),
+            "precision": _round_opt(self.precision),
+            "recall": _round_opt(self.recall),
             "num_frames": self.num_frames,
             "num_gt": self.num_gt,
             "num_pred": self.num_pred,
@@ -356,6 +363,29 @@ def evaluate_mot(
         iou_matrices,
         iou_threshold=iou_threshold,
     )
+
+    if total_gt == 0 and total_pred == 0:
+        return MOTMetricsResult(
+            hota=None,
+            deta=None,
+            assa=None,
+            loca=None,
+            idf1=None,
+            idp=None,
+            idr=None,
+            mota=None,
+            idsw=0,
+            precision=None,
+            recall=None,
+            num_frames=len(ordered_frames),
+            num_gt=0,
+            num_pred=0,
+            num_tp=0,
+            num_fp=0,
+            num_fn=0,
+            iou_threshold=iou_threshold,
+        )
+
     idf1, idp, idr = _compute_idf1(
         ordered_frames,
         gt_frames,
@@ -384,8 +414,8 @@ def evaluate_mot(
         alphas=hota_alphas,
     )
 
-    precision = tp / (tp + fp) if (tp + fp) > 0 else (1.0 if total_gt == 0 else 0.0)
-    recall = tp / (tp + fn) if (tp + fn) > 0 else (1.0 if total_pred == 0 else 0.0)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
 
     return MOTMetricsResult(
         hota=hota,
@@ -463,3 +493,45 @@ def evaluate_mot_by_class(
             frame_indices=ordered_frames,
         )
     return results
+
+
+def compute_macro_mot_metrics(
+    per_class: Mapping[str, MOTMetricsResult | Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Average per-class MOT metrics across classes with `num_gt > 0` (excluding empty GT)."""
+    metric_keys = (
+        "hota",
+        "deta",
+        "assa",
+        "loca",
+        "idf1",
+        "idp",
+        "idr",
+        "mota",
+        "precision",
+        "recall",
+    )
+    evaluated_classes: list[str] = []
+    excluded_empty_gt_classes: list[str] = []
+    values_by_metric: dict[str, list[float]] = {k: [] for k in metric_keys}
+
+    for cls_name, raw in per_class.items():
+        row = raw.to_dict() if isinstance(raw, MOTMetricsResult) else raw
+        num_gt = int(row.get("num_gt", 0) or 0)
+        if num_gt <= 0:
+            excluded_empty_gt_classes.append(str(cls_name))
+            continue
+        evaluated_classes.append(str(cls_name))
+        for key in metric_keys:
+            val = row.get(key)
+            if val is not None:
+                values_by_metric[key].append(float(val))
+
+    summary: dict[str, Any] = {
+        "evaluated_classes": evaluated_classes,
+        "excluded_empty_gt_classes": excluded_empty_gt_classes,
+    }
+    for key in metric_keys:
+        vals = values_by_metric[key]
+        summary[key] = round(float(np.mean(vals)), 6) if vals else None
+    return summary
