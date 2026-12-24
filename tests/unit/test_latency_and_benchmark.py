@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from warehouse_vision.config.loader import load_config
 from warehouse_vision.contracts.models import TrackerType
 from warehouse_vision.evaluation.benchmark import (
     BenchmarkExperimentSpec,
@@ -17,6 +18,7 @@ from warehouse_vision.evaluation.benchmark import (
     BenchmarkSweepConfig,
     load_sweep_config,
 )
+from warehouse_vision.pipeline.runner import apply_runtime_overrides
 from warehouse_vision.reporting.sinks import LatencyStats
 from warehouse_vision.synthetic.scenarios import build_warehouse_mixed_demo
 
@@ -80,6 +82,42 @@ class TestBenchmarkSweepAndRunner:
         syn = load_sweep_config(REPO_ROOT / "configs" / "benchmarks" / "synthetic_ablation.yaml")
         assert len(syn.resolved_experiments()) == 3
 
+        eval_3c = load_sweep_config(
+            REPO_ROOT / "configs" / "benchmarks" / "warehouse_3class_eval.yaml"
+        )
+        exps_3c = {e.name: e for e in eval_3c.resolved_experiments()}
+        assert "ft3c_960_c20_bs_strict" in exps_3c
+        assert "ft3c_960_c20_bs_tuned" in exps_3c
+        assert "ft3c_960_c15_bs_tuned" in exps_3c
+        assert exps_3c["ft3c_960_c20_bs_strict"].track_high_thresh == pytest.approx(0.45)
+        assert exps_3c["ft3c_960_c20_bs_strict"].new_track_thresh == pytest.approx(0.55)
+        assert exps_3c["ft3c_960_c20_bs_tuned"].track_high_thresh == pytest.approx(0.30)
+        assert exps_3c["ft3c_960_c20_bs_tuned"].new_track_thresh == pytest.approx(0.35)
+
+    def test_apply_runtime_overrides_syncs_tracker_det_thresh_and_thresholds(self) -> None:
+        cfg = load_config(REPO_ROOT / "configs" / "warehouse_020_3class.yaml")
+        assert cfg.tracker.track_high_thresh == pytest.approx(0.30)
+        assert cfg.tracker.new_track_thresh == pytest.approx(0.35)
+        assert cfg.tracker.det_thresh == pytest.approx(0.20)
+        assert cfg.tracker.per_class is True
+        assert cfg.tracker.track_buffer == 45
+
+        synced = apply_runtime_overrides(
+            cfg,
+            detector_conf_threshold=0.15,
+            tracker_high_thresh=0.25,
+            tracker_new_track_thresh=0.30,
+        )
+        assert synced.detector.confidence_threshold == pytest.approx(0.15)
+        assert synced.tracker.det_thresh == pytest.approx(0.15)
+        assert synced.tracker.track_high_thresh == pytest.approx(0.25)
+        assert synced.tracker.new_track_thresh == pytest.approx(0.30)
+
+        # Lowering track_high_thresh below track_low_thresh clamps low thresh cleanly.
+        clamped = apply_runtime_overrides(cfg, tracker_high_thresh=0.05)
+        assert clamped.tracker.track_high_thresh == pytest.approx(0.05)
+        assert clamped.tracker.track_low_thresh == pytest.approx(0.05)
+
     def test_synthetic_sweep_produces_json_csv_markdown_and_fallback_gt(
         self, tmp_path: Path
     ) -> None:
@@ -131,6 +169,8 @@ class TestBenchmarkSweepAndRunner:
                     tracker_type=TrackerType.IOU,
                     use_reid=False,
                     track_buffer=30,
+                    track_high_thresh=0.30,
+                    new_track_thresh=0.35,
                 ),
                 BenchmarkExperimentSpec(
                     name="mock_c15_b45",
@@ -171,15 +211,20 @@ class TestBenchmarkSweepAndRunner:
         assert ok_rows[0]["idsw"] == 0
         assert ok_rows[0]["steady_avg_fps"] > 0.0
         assert ok_rows[0]["steady_mean_frame_latency_ms"] >= 0.0
+        assert "person" in ok_rows[0]["per_class"]
+        assert ok_rows[0]["per_class"]["person"]["hota"] == pytest.approx(1.0)
 
-        # Verify CSV rows match total runs
+        # Verify CSV rows match total runs and expose tracker threshold columns
         with result.csv_path.open("r", encoding="utf-8", newline="") as handle:
             csv_rows = list(csv.DictReader(handle))
         assert len(csv_rows) == 3
+        assert "track_high_thresh" in csv_rows[0]
+        assert "new_track_thresh" in csv_rows[0]
 
-        # Verify Markdown report includes all required comparative columns
+        # Verify Markdown report includes main and per-class comparative tables
         md_text = result.markdown_path.read_text(encoding="utf-8")
         for col in (
+            "Hi/New",
             "HOTA",
             "DetA",
             "AssA",
@@ -190,8 +235,10 @@ class TestBenchmarkSweepAndRunner:
             "Recall",
             "Steady FPS",
             "Steady Mean Latency (ms)",
+            "## Per-Class MOT Breakdown",
         ):
             assert col in md_text
+        assert "person" in md_text
         assert "iou_c25_b30" in md_text
         assert "mock_c15_b45" in md_text
         assert "Missing_Scene" in md_text

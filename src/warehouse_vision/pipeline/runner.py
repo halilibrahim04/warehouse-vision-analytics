@@ -23,7 +23,7 @@ from warehouse_vision.evaluation.ground_truth import (
     load_ground_truth,
     resolve_camera_id,
 )
-from warehouse_vision.evaluation.mot_metrics import evaluate_mot
+from warehouse_vision.evaluation.mot_metrics import evaluate_mot, evaluate_mot_by_class
 from warehouse_vision.io.video_source import BaseFrameSource, create_frame_source
 from warehouse_vision.io.video_writer import BaseVideoWriter, OpenCVVideoWriter
 from warehouse_vision.presentation.overlay import OverlayRenderer
@@ -73,6 +73,9 @@ def apply_runtime_overrides(
     detector_model_path: str | None = None,
     detector_imgsz: int | None = None,
     detector_conf_threshold: float | None = None,
+    tracker_det_thresh: float | None = None,
+    tracker_high_thresh: float | None = None,
+    tracker_new_track_thresh: float | None = None,
     tracker_with_reid: bool | None = None,
     tracker_buffer: int | None = None,
     tracker_match_thresh: float | None = None,
@@ -98,6 +101,16 @@ def apply_runtime_overrides(
     tracker_updates: dict[str, Any] = {}
     if tracker_type is not None:
         tracker_updates["tracker_type"] = tracker_type
+    if tracker_det_thresh is not None:
+        tracker_updates["det_thresh"] = tracker_det_thresh
+    elif detector_conf_threshold is not None and config.tracker.det_thresh is not None:
+        tracker_updates["det_thresh"] = detector_conf_threshold
+    if tracker_high_thresh is not None:
+        tracker_updates["track_high_thresh"] = tracker_high_thresh
+        if config.tracker.track_low_thresh > tracker_high_thresh:
+            tracker_updates["track_low_thresh"] = tracker_high_thresh
+    if tracker_new_track_thresh is not None:
+        tracker_updates["new_track_thresh"] = tracker_new_track_thresh
     if tracker_with_reid is not None:
         tracker_updates["with_reid"] = tracker_with_reid
     if tracker_buffer is not None:
@@ -361,9 +374,26 @@ class PipelineRunner:
                     iou_threshold=eval_cfg.iou_threshold,
                     frame_indices=processed_frames,
                 )
+                ordered_eval_classes: list[str] = []
+                if eval_cfg.gt_class_mapping:
+                    for mapped_cls in eval_cfg.gt_class_mapping.values():
+                        norm_cls = mapped_cls.strip().lower()
+                        if norm_cls and norm_cls not in ordered_eval_classes:
+                            ordered_eval_classes.append(norm_cls)
+                per_class_results = evaluate_mot_by_class(
+                    gt_data.frames,
+                    filtered_preds,
+                    iou_threshold=eval_cfg.iou_threshold,
+                    frame_indices=processed_frames,
+                    classes=ordered_eval_classes or None,
+                )
+                per_class_dict = {
+                    cls_name: res.to_dict() for cls_name, res in per_class_results.items()
+                }
                 mot_dict = mot_result.to_dict()
                 metrics_payload = {
                     **mot_dict,
+                    "per_class": per_class_dict,
                     "camera_id": gt_data.camera_id or self._config.camera_id,
                     "ground_truth_path": str(self._ground_truth_path),
                     "ground_truth_format": gt_data.source_format,
@@ -388,6 +418,21 @@ class PipelineRunner:
                     "idsw": mot_dict["idsw"],
                     "precision": mot_dict["precision"],
                     "recall": mot_dict["recall"],
+                    "per_class": {
+                        cls_name: {
+                            "hota": cls_metrics["hota"],
+                            "deta": cls_metrics["deta"],
+                            "assa": cls_metrics["assa"],
+                            "idf1": cls_metrics["idf1"],
+                            "mota": cls_metrics["mota"],
+                            "idsw": cls_metrics["idsw"],
+                            "precision": cls_metrics["precision"],
+                            "recall": cls_metrics["recall"],
+                            "num_gt": cls_metrics["num_gt"],
+                            "num_pred": cls_metrics["num_pred"],
+                        }
+                        for cls_name, cls_metrics in per_class_dict.items()
+                    },
                     "avg_fps": avg_fps,
                     "mean_frame_latency_ms": latency_summary["total_mean_ms"],
                     "steady_avg_fps": latency_summary["steady_avg_fps"],

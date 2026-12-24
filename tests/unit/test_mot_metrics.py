@@ -7,7 +7,7 @@ import math
 import pytest
 
 from warehouse_vision.evaluation.ground_truth import MOTBox
-from warehouse_vision.evaluation.mot_metrics import evaluate_mot
+from warehouse_vision.evaluation.mot_metrics import evaluate_mot, evaluate_mot_by_class
 
 _BOX_A = (100.0, 100.0, 200.0, 200.0)  # 100x100 box
 _BOX_B = (400.0, 100.0, 500.0, 200.0)  # disjoint 100x100 box
@@ -18,8 +18,9 @@ def _box(
     frame_idx: int,
     track_id: int,
     bbox: tuple[float, float, float, float] = _BOX_A,
+    class_name: str = "person",
 ) -> MOTBox:
-    return MOTBox(frame_index=frame_idx, track_id=track_id, bbox_xyxy=bbox)
+    return MOTBox(frame_index=frame_idx, track_id=track_id, bbox_xyxy=bbox, class_name=class_name)
 
 
 class TestHandVerifiedMOTMetrics:
@@ -173,3 +174,50 @@ class TestHandVerifiedMOTMetrics:
         assert res.idf1 == pytest.approx(1.0)
         assert res.mota == pytest.approx(1.0)
         assert res.idsw == 0
+
+    def test_evaluate_mot_by_class_separates_multi_class_metrics(self) -> None:
+        """Multi-class frames yield independent hand-verified metrics for each class."""
+        gt = {
+            f: [
+                _box(f, 1, _BOX_A, class_name="person"),
+                _box(f, 2, _BOX_B, class_name="forklift"),
+                _box(f, 3, _BOX_FP, class_name="pallet_truck"),
+            ]
+            for f in range(10)
+        }
+        pred = {
+            f: [
+                # person: perfect tracking
+                _box(f, 1, _BOX_A, class_name="person"),
+                # forklift: single IDSW halfway -> MOTA=0.9, IDF1=0.5, HOTA=sqrt(0.5)
+                _box(f, 2 if f < 5 else 20, _BOX_B, class_name="forklift"),
+                # pallet_truck: 3 missed frames -> Recall=0.7, MOTA=0.7, HOTA=0.7
+                *([] if f in (3, 6, 9) else [_box(f, 3, _BOX_FP, class_name="pallet_truck")]),
+            ]
+            for f in range(10)
+        }
+
+        by_cls = evaluate_mot_by_class(
+            gt,
+            pred,
+            classes=["person", "forklift", "pallet_truck"],
+        )
+        assert list(by_cls.keys()) == ["person", "forklift", "pallet_truck"]
+
+        assert by_cls["person"].hota == pytest.approx(1.0)
+        assert by_cls["person"].recall == pytest.approx(1.0)
+        assert by_cls["person"].idsw == 0
+
+        assert by_cls["forklift"].idsw == 1
+        assert by_cls["forklift"].mota == pytest.approx(0.9)
+        assert by_cls["forklift"].idf1 == pytest.approx(0.5)
+        assert by_cls["forklift"].hota == pytest.approx(math.sqrt(0.5))
+
+        assert by_cls["pallet_truck"].num_fn == 3
+        assert by_cls["pallet_truck"].recall == pytest.approx(0.7)
+        assert by_cls["pallet_truck"].mota == pytest.approx(0.7)
+        assert by_cls["pallet_truck"].hota == pytest.approx(0.7)
+
+        # Auto-discovered classes return sorted keys when `classes=None`.
+        discovered = evaluate_mot_by_class(gt, pred)
+        assert list(discovered.keys()) == ["forklift", "pallet_truck", "person"]

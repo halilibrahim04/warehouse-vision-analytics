@@ -6,9 +6,10 @@ import csv
 import itertools
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -42,6 +43,8 @@ _BENCHMARK_CSV_FIELDS = [
     "tracker_type",
     "use_reid",
     "track_buffer",
+    "track_high_thresh",
+    "new_track_thresh",
     "frames_processed",
     "hota",
     "deta",
@@ -101,6 +104,8 @@ class BenchmarkExperimentSpec(BaseModel):
     tracker_type: TrackerType | None = None
     use_reid: bool | None = None
     track_buffer: int | None = Field(default=None, ge=1)
+    track_high_thresh: float | None = Field(default=None, ge=0.0, le=1.0)
+    new_track_thresh: float | None = Field(default=None, ge=0.0, le=1.0)
     match_thresh: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
@@ -115,6 +120,8 @@ class BenchmarkGridSpec(BaseModel):
     tracker_type: list[TrackerType | None] = Field(default_factory=lambda: [None])
     use_reid: list[bool | None] = Field(default_factory=lambda: [None])
     track_buffer: list[int | None] = Field(default_factory=lambda: [None])
+    track_high_thresh: list[float | None] = Field(default_factory=lambda: [None])
+    new_track_thresh: list[float | None] = Field(default_factory=lambda: [None])
     match_thresh: list[float | None] = Field(default_factory=lambda: [None])
 
 
@@ -156,9 +163,13 @@ class BenchmarkSweepConfig(BaseModel):
                 g.tracker_type,
                 g.use_reid,
                 g.track_buffer,
+                g.track_high_thresh,
+                g.new_track_thresh,
                 g.match_thresh,
             )
-            for idx, (model_p, imgsz, conf, trk, reid, buf, match) in enumerate(combos, start=1):
+            for idx, (model_p, imgsz, conf, trk, reid, buf, hi, new_t, match) in enumerate(
+                combos, start=1
+            ):
                 if reid is True and trk is not None and trk != TrackerType.BOTSORT:
                     continue
                 parts = [f"grid_{idx:02d}"]
@@ -174,6 +185,10 @@ class BenchmarkSweepConfig(BaseModel):
                     parts.append("reid" if reid else "noreid")
                 if buf is not None:
                     parts.append(f"buf{buf}")
+                if hi is not None:
+                    parts.append(f"hi{int(round(hi * 100)):02d}")
+                if new_t is not None:
+                    parts.append(f"new{int(round(new_t * 100)):02d}")
                 combined.append(
                     BenchmarkExperimentSpec(
                         name="_".join(parts),
@@ -183,6 +198,8 @@ class BenchmarkSweepConfig(BaseModel):
                         tracker_type=trk,
                         use_reid=reid,
                         track_buffer=buf,
+                        track_high_thresh=hi,
+                        new_track_thresh=new_t,
                         match_thresh=match,
                     )
                 )
@@ -213,6 +230,8 @@ class BenchmarkRow:
     tracker_type: str
     use_reid: bool
     track_buffer: int
+    track_high_thresh: float | None = None
+    new_track_thresh: float | None = None
     frames_processed: int = 0
     hota: float | None = None
     deta: float | None = None
@@ -232,6 +251,7 @@ class BenchmarkRow:
     steady_p50_ms: float = 0.0
     steady_p95_ms: float = 0.0
     total_events: int = 0
+    per_class: dict[str, dict[str, Any]] = field(default_factory=dict)
     run_dir: str = ""
     error: str | None = None
     rank: int | None = None
@@ -360,13 +380,14 @@ def render_benchmark_markdown(
         )
 
     header = (
-        "| Rank | Experiment | Scene | Camera | Model | ImgSz | Conf | Tracker | Re-ID | Buf | "
-        "HOTA | DetA | AssA | IDF1 | MOTA | IDSW | Precision | Recall | "
-        "Steady FPS | Steady Mean Latency (ms) |"
+        "| Rank | Experiment | Scene | Camera | Model | ImgSz | Conf | Hi/New | "
+        "Tracker | Re-ID | Buf | HOTA | DetA | AssA | IDF1 | MOTA | IDSW | "
+        "Precision | Recall | Steady FPS | Steady Mean Latency (ms) |"
     )
     sep = (
-        "| ---: | :--- | :--- | :--- | :--- | ---: | ---: | :--- | :---: | ---: | "
-        "---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        "| ---: | :--- | :--- | :--- | :--- | ---: | ---: | :---: | "
+        ":--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
+        "---: | ---: | ---: | ---: |"
     )
     lines.extend(["## Comparison Table", "", header, sep])
 
@@ -374,15 +395,43 @@ def render_benchmark_markdown(
         model_label = Path(row.model_path).name if row.model_path else "-"
         reid_label = "on" if row.use_reid else "off"
         exp_label = row.experiment if row.status == "ok" else f"{row.experiment} ({row.status})"
+        thresh_label = (
+            f"{row.track_high_thresh:.2f}/{row.new_track_thresh:.2f}"
+            if row.track_high_thresh is not None and row.new_track_thresh is not None
+            else "-"
+        )
         lines.append(
             f"| {_fmt_int(row.rank)} | {exp_label} | {row.scene} | {row.camera_id} | "
-            f"{model_label} | {row.imgsz} | {row.conf_threshold:.2f} | {row.tracker_type} | "
-            f"{reid_label} | {row.track_buffer} | {_fmt_float(row.hota)} | "
+            f"{model_label} | {row.imgsz} | {row.conf_threshold:.2f} | {thresh_label} | "
+            f"{row.tracker_type} | {reid_label} | {row.track_buffer} | {_fmt_float(row.hota)} | "
             f"{_fmt_float(row.deta)} | {_fmt_float(row.assa)} | {_fmt_float(row.idf1)} | "
             f"{_fmt_float(row.mota)} | {_fmt_int(row.idsw)} | {_fmt_float(row.precision)} | "
             f"{_fmt_float(row.recall)} | {row.steady_avg_fps:.2f} | "
             f"{row.steady_mean_frame_latency_ms:.2f} |"
         )
+
+    per_class_rows = [r for r in ok_rows if r.per_class]
+    if per_class_rows:
+        pc_header = (
+            "| Rank | Experiment | Scene | Camera | Class | HOTA | DetA | AssA | "
+            "IDF1 | MOTA | IDSW | Precision | Recall | GT | Pred |"
+        )
+        pc_sep = (
+            "| ---: | :--- | :--- | :--- | :--- | ---: | ---: | ---: | "
+            "---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        )
+        lines.extend(["", "## Per-Class MOT Breakdown", "", pc_header, pc_sep])
+        for row in per_class_rows:
+            for cls_name, cls_m in row.per_class.items():
+                lines.append(
+                    f"| {_fmt_int(row.rank)} | {row.experiment} | {row.scene} | {row.camera_id} | "
+                    f"{cls_name} | {_fmt_float(cls_m.get('hota'))} | "
+                    f"{_fmt_float(cls_m.get('deta'))} | {_fmt_float(cls_m.get('assa'))} | "
+                    f"{_fmt_float(cls_m.get('idf1'))} | {_fmt_float(cls_m.get('mota'))} | "
+                    f"{_fmt_int(cls_m.get('idsw'))} | {_fmt_float(cls_m.get('precision'))} | "
+                    f"{_fmt_float(cls_m.get('recall'))} | {_fmt_int(cls_m.get('num_gt'))} | "
+                    f"{_fmt_int(cls_m.get('num_pred'))} |"
+                )
 
     failed_rows = [r for r in rows if r.status != "ok"]
     if failed_rows:
@@ -571,6 +620,8 @@ class BenchmarkRunner:
                         detector_model_path=exp.model_path,
                         detector_imgsz=exp.imgsz,
                         detector_conf_threshold=exp.conf_threshold,
+                        tracker_high_thresh=exp.track_high_thresh,
+                        tracker_new_track_thresh=exp.new_track_thresh,
                         tracker_with_reid=exp.use_reid,
                         tracker_buffer=exp.track_buffer,
                         tracker_match_thresh=exp.match_thresh,
@@ -587,6 +638,8 @@ class BenchmarkRunner:
                         tracker_type=effective_cfg.tracker.tracker_type.value,
                         use_reid=effective_cfg.tracker.with_reid,
                         track_buffer=effective_cfg.tracker.track_buffer,
+                        track_high_thresh=effective_cfg.tracker.track_high_thresh,
+                        new_track_thresh=effective_cfg.tracker.new_track_thresh,
                         run_dir=str(run_out_dir),
                     )
                     try:
@@ -620,6 +673,9 @@ class BenchmarkRunner:
                             row.idsw = int(m["idsw"])
                             row.precision = float(m["precision"])
                             row.recall = float(m["recall"])
+                            raw_pc = m.get("per_class")
+                            if isinstance(raw_pc, Mapping):
+                                row.per_class = {str(k): dict(v) for k, v in raw_pc.items()}
                     except Exception as exc:
                         row.status = "failed"
                         row.error = f"{type(exc).__name__}: {exc}"

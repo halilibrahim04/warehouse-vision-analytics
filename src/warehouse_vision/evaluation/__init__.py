@@ -21,7 +21,11 @@ from warehouse_vision.evaluation.ground_truth import (
     load_mot_txt,
     resolve_camera_id,
 )
-from warehouse_vision.evaluation.mot_metrics import MOTMetricsResult, evaluate_mot
+from warehouse_vision.evaluation.mot_metrics import (
+    MOTMetricsResult,
+    evaluate_mot,
+    evaluate_mot_by_class,
+)
 
 __all__ = [
     "BenchmarkExperimentSpec",
@@ -36,6 +40,7 @@ __all__ = [
     "MOTBox",
     "MOTMetricsResult",
     "evaluate_mot",
+    "evaluate_mot_by_class",
     "load_aicity_ground_truth",
     "load_camera_calibration",
     "load_ground_truth",

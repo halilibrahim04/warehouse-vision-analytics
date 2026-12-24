@@ -407,3 +407,59 @@ def evaluate_mot(
         num_fn=fn,
         iou_threshold=iou_threshold,
     )
+
+
+def evaluate_mot_by_class(
+    gt_frames: Mapping[int, Sequence[MOTBox]],
+    pred_frames: Mapping[int, Sequence[MOTBox]],
+    *,
+    iou_threshold: float = 0.5,
+    hota_alphas: Sequence[float] = _DEFAULT_HOTA_ALPHAS,
+    frame_indices: Iterable[int] | None = None,
+    classes: Sequence[str] | None = None,
+) -> dict[str, MOTMetricsResult]:
+    """Compute per-class MOT metrics (HOTA, IDF1, MOTA, IDSW) over aligned frame indices."""
+    if frame_indices is not None:
+        ordered_frames = sorted(set(frame_indices))
+    else:
+        ordered_frames = sorted(set(gt_frames.keys()) | set(pred_frames.keys()))
+
+    if classes is not None:
+        ordered_classes: list[str] = []
+        for cls_name in classes:
+            norm = cls_name.strip().lower()
+            if norm and norm not in ordered_classes:
+                ordered_classes.append(norm)
+    else:
+        discovered: set[str] = set()
+        for frame_idx in ordered_frames:
+            for box in gt_frames.get(frame_idx, ()):
+                norm = box.class_name.strip().lower()
+                if norm:
+                    discovered.add(norm)
+            for box in pred_frames.get(frame_idx, ()):
+                norm = box.class_name.strip().lower()
+                if norm:
+                    discovered.add(norm)
+        ordered_classes = sorted(discovered)
+
+    results: dict[str, MOTMetricsResult] = {}
+    for cls_name in ordered_classes:
+        cls_gt = {
+            f_idx: [b for b in gt_frames.get(f_idx, ()) if b.class_name.strip().lower() == cls_name]
+            for f_idx in ordered_frames
+        }
+        cls_pred = {
+            f_idx: [
+                b for b in pred_frames.get(f_idx, ()) if b.class_name.strip().lower() == cls_name
+            ]
+            for f_idx in ordered_frames
+        }
+        results[cls_name] = evaluate_mot(
+            cls_gt,
+            cls_pred,
+            iou_threshold=iou_threshold,
+            hota_alphas=hota_alphas,
+            frame_indices=ordered_frames,
+        )
+    return results

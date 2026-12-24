@@ -27,9 +27,9 @@ detector:
 tracker:
   tracker_type: botsort
   det_thresh: 0.20
-  track_high_thresh: 0.45
+  track_high_thresh: 0.30
   track_low_thresh: 0.10
-  new_track_thresh: 0.55
+  new_track_thresh: 0.35
   match_thresh: 0.80
   track_buffer: 45
   per_class: true
