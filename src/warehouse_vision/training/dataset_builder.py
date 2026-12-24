@@ -56,7 +56,7 @@ class DatasetBuildConfig(BaseModel):
     frame_stride: int = Field(default=15, ge=1)
     max_frames_per_video: int | None = Field(default=None, ge=1)
     max_cameras_per_scene: int | None = Field(default=None, ge=1)
-    min_box_area_px: float = Field(default=400.0, ge=0.0)
+    min_box_area_px: float = Field(default=256.0, ge=0.0)
     max_empty_ratio: float = Field(default=0.05, ge=0.0, le=1.0)
     require_all_classes_in_train: bool = True
     image_ext: str = Field(default=".jpg")

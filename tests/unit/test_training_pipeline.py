@@ -16,7 +16,7 @@ from src.cli.prepare_dataset import prepare_dataset_app
 from src.cli.train import train_app
 from typer.testing import CliRunner
 
-from warehouse_vision.cli import app, execute_train
+from warehouse_vision.cli import app, execute_prepare_dataset, execute_train
 from warehouse_vision.training.dataset_builder import (
     CLASS_NAMES,
     DatasetBuildConfig,
@@ -30,6 +30,12 @@ from warehouse_vision.training.finetune import (
     parse_batch_value,
     parse_cache_value,
     run_finetune,
+)
+from warehouse_vision.training.scene_download import (
+    cleanup_raw_download_dir,
+    download_selected_aicity_scenes,
+    ensure_val_scene_symlink,
+    select_diverse_cameras_from_gt,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -292,22 +298,26 @@ class TestTrainingConfigAndRunner:
         assert val_names == ["Warehouse_020"]
         assert "Warehouse_021" not in train_names
         assert "Warehouse_021" not in val_names
-        assert ds_cfg.frame_stride == 45
-        assert ds_cfg.max_frames_per_video == 200
-        assert ds_cfg.min_box_area_px == 400.0
+        assert ds_cfg.frame_stride == 60
+        assert ds_cfg.max_frames_per_video == 150
+        assert ds_cfg.max_cameras_per_scene is None
+        assert ds_cfg.min_box_area_px == pytest.approx(256.0)
+        assert DatasetBuildConfig(train_scenes=["a"], val_scenes=["b"]).min_box_area_px == (
+            pytest.approx(256.0)
+        )
         assert ds_cfg.max_empty_ratio == 0.05
         assert ds_cfg.require_all_classes_in_train is True
 
         tr_cfg = load_training_config(TRAIN_CONFIG_YAML)
         assert tr_cfg.base_model == "yolo11s.pt"
-        assert tr_cfg.epochs == 50
-        assert tr_cfg.patience == 30
+        assert tr_cfg.epochs == 60
+        assert tr_cfg.patience == 25
         assert tr_cfg.close_mosaic == 10
         assert tr_cfg.imgsz == 1280
         assert tr_cfg.amp is True
         assert tr_cfg.batch == pytest.approx(0.80)
-        assert tr_cfg.cache == "disk"
-        assert tr_cfg.workers == 4
+        assert tr_cfg.cache is False
+        assert tr_cfg.workers == 8
         assert tr_cfg.hsv_h == pytest.approx(0.10)
         assert tr_cfg.hsv_s == pytest.approx(0.70)
         assert tr_cfg.hsv_v == pytest.approx(0.60)
@@ -412,8 +422,8 @@ class TestTrainingConfigAndRunner:
 
         assert captured_train_kwargs["epochs"] == 3
         assert captured_train_kwargs["batch"] == -1
-        assert captured_train_kwargs["cache"] == "disk"
-        assert captured_train_kwargs["workers"] == 4
+        assert captured_train_kwargs["cache"] is False
+        assert captured_train_kwargs["workers"] == 8
         assert captured_train_kwargs["amp"] is True
         assert result.best_weights_path == out_dir / "best.pt"
         assert result.best_weights_path.is_file()
@@ -423,8 +433,8 @@ class TestTrainingConfigAndRunner:
 
         summary = json.loads(result.summary_json_path.read_text(encoding="utf-8"))
         assert summary["batch"] == -1
-        assert summary["cache"] == "disk"
-        assert summary["workers"] == 4
+        assert summary["cache"] is False
+        assert summary["workers"] == 8
         assert summary["metrics"]["mAP50"] == pytest.approx(0.84)
         assert summary["metrics"]["mAP50_95"] == pytest.approx(0.62)
         assert set(summary["metrics"]["per_class"].keys()) == {"person", "forklift", "pallet_truck"}
@@ -510,3 +520,216 @@ class TestTrainingConfigAndRunner:
         assert runner.invoke(prepare_dataset_app, ["--config", str(missing)]).exit_code == 1
         assert runner.invoke(app, ["train", "--config", str(missing)]).exit_code == 1
         assert runner.invoke(train_app, ["--config", str(missing)]).exit_code == 1
+
+    def test_prepare_dataset_cli_raw_root_and_min_box_area_override(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, Any] = {}
+
+        def _fake_build(cfg: DatasetBuildConfig) -> Any:
+            captured["cfg"] = cfg
+            return type(
+                "_FakeRes",
+                (),
+                {
+                    "dataset_yaml_path": tmp_path / "dataset.yaml",
+                    "stats": {"splits": {"train": {"total_images": 1}, "val": {"total_images": 1}}},
+                },
+            )()
+
+        monkeypatch.setattr("warehouse_vision.cli.build_yolo_dataset", _fake_build)
+        execute_prepare_dataset(
+            config=TRAIN_CONFIG_YAML,
+            data_root=tmp_path / "raw_ssd",
+            out=tmp_path / "ds_out",
+            min_box_area_px=256.0,
+        )
+        assert captured["cfg"].data_root == str(tmp_path / "raw_ssd")
+        assert captured["cfg"].min_box_area_px == pytest.approx(256.0)
+
+        # Verify `--raw-root` and `--min-box-area-px` flags work on both CLI entrypoints.
+        runner = CliRunner()
+        res_main = runner.invoke(
+            app,
+            [
+                "prepare-dataset",
+                "--config",
+                str(TRAIN_CONFIG_YAML),
+                "--raw-root",
+                str(tmp_path / "raw_a"),
+                "--min-box-area-px",
+                "196",
+            ],
+        )
+        assert res_main.exit_code == 0
+        assert captured["cfg"].data_root == str(tmp_path / "raw_a")
+        assert captured["cfg"].min_box_area_px == pytest.approx(196.0)
+
+        res_compat = runner.invoke(
+            prepare_dataset_app,
+            [
+                "--config",
+                str(TRAIN_CONFIG_YAML),
+                "--raw-root",
+                str(tmp_path / "raw_b"),
+                "--min-box-area-px",
+                "256",
+            ],
+        )
+        assert res_compat.exit_code == 0
+        assert captured["cfg"].data_root == str(tmp_path / "raw_b")
+        assert captured["cfg"].min_box_area_px == pytest.approx(256.0)
+
+
+class TestSelectiveSceneDownloader:
+    def test_selects_6_dense_plus_4_distant_forklift_for_large_and_all_3_for_small(
+        self, tmp_path: Path
+    ) -> None:
+        # Large warehouse with 14 cameras:
+        # - Cam_00..Cam_05: very dense (20 persons each)
+        # - Cam_06..Cam_09: moderate density with DISTANT forklifts (small 20x20=400px boxes)
+        # - Cam_10..Cam_13: moderate density with CLOSE forklifts (large 200x200=40000px boxes)
+        large_scene = tmp_path / "Warehouse_002"
+        large_scene.mkdir()
+        gt_large: dict[str, list[dict[str, Any]]] = {"0": []}
+        for idx in range(6):
+            cam = f"Camera_{idx:04d}"
+            for p in range(20):
+                gt_large["0"].append(
+                    {
+                        "object type": "Person",
+                        "object id": idx * 100 + p,
+                        "2d bounding box visible": {cam: [10, 10, 80, 180]},
+                    }
+                )
+        for idx in range(6, 10):
+            cam = f"Camera_{idx:04d}"
+            gt_large["0"].append(
+                {
+                    "object type": "Forklift",
+                    "object id": 500 + idx,
+                    "2d bounding box visible": {cam: [100, 100, 120, 120]},  # 400 px^2 (distant)
+                }
+            )
+        for idx in range(10, 14):
+            cam = f"Camera_{idx:04d}"
+            gt_large["0"].append(
+                {
+                    "object type": "Forklift",
+                    "object id": 600 + idx,
+                    "2d bounding box visible": {cam: [100, 100, 300, 300]},  # 40000 px^2 (close)
+                }
+            )
+        large_gt = large_scene / "ground_truth.json"
+        large_gt.write_text(json.dumps(gt_large), encoding="utf-8")
+
+        sel_large = select_diverse_cameras_from_gt(
+            large_gt,
+            available_cameras=[f"Camera_{i:04d}" for i in range(14)],
+            dense_count=6,
+            distant_forklift_count=4,
+            min_box_area_px=256.0,
+        )
+        assert len(sel_large.selected_cameras) == 10
+        assert set(sel_large.dense_cameras) == {f"Camera_{i:04d}" for i in range(6)}
+        assert set(sel_large.distant_forklift_cameras) == {f"Camera_{i:04d}" for i in range(6, 10)}
+
+        # Small warehouse with 3 cameras selects all 3.
+        small_scene = tmp_path / "Warehouse_000"
+        small_scene.mkdir()
+        small_gt = small_scene / "ground_truth.json"
+        small_gt.write_text(
+            json.dumps(
+                {
+                    "0": [
+                        {
+                            "object type": "Person",
+                            "object id": 1,
+                            "2d bounding box visible": {
+                                "Camera_0000": [10, 10, 50, 90],
+                                "Camera_0001": [10, 10, 50, 90],
+                                "Camera_0002": [10, 10, 50, 90],
+                            },
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        sel_small = select_diverse_cameras_from_gt(
+            small_gt,
+            available_cameras=["Camera_0000", "Camera_0001", "Camera_0002"],
+        )
+        assert sel_small.selected_cameras == ("Camera_0000", "Camera_0001", "Camera_0002")
+
+    def test_download_symlink_and_safe_cleanup_preserves_drive_val(self, tmp_path: Path) -> None:
+        drive_root = tmp_path / "drive_aicity"
+        val_dir = drive_root / "MTMC_Tracking_2026" / "val" / "Warehouse_020"
+        (val_dir / "videos").mkdir(parents=True)
+        sentinel = val_dir / "videos" / "Camera_0000.mp4"
+        sentinel.write_bytes(b"drive_val_video")
+
+        raw_root = tmp_path / "raw_aicity"
+
+        def _fake_list(_scene_rel: str) -> list[str]:
+            return ["Camera_0000", "Camera_0001", "Camera_0002"]
+
+        def _fake_fetch(repo_rel: str, target: Path) -> Path:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if repo_rel.endswith("ground_truth.json"):
+                target.write_text(
+                    json.dumps(
+                        {
+                            "0": [
+                                {
+                                    "object type": "Person",
+                                    "object id": 1,
+                                    "2d bounding box visible": {"Camera_0000": [10, 10, 60, 100]},
+                                }
+                            ]
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            else:
+                target.write_bytes(b"mp4_bytes")
+            return target
+
+        summary = download_selected_aicity_scenes(
+            ["MTMC_Tracking_2026/train/Warehouse_000"],
+            raw_data_root=raw_root,
+            drive_data_root=None,
+            list_scene_videos_fn=_fake_list,
+            download_file_fn=_fake_fetch,
+        )
+        assert summary.total_scenes == 1
+        assert summary.total_cameras_selected == 3
+        assert summary.downloaded_videos == 3
+        assert summary.skipped_existing_videos == 0
+
+        # Second call skips already downloaded videos cleanly.
+        resumed = download_selected_aicity_scenes(
+            ["MTMC_Tracking_2026/train/Warehouse_000"],
+            raw_data_root=raw_root,
+            drive_data_root=None,
+            list_scene_videos_fn=_fake_list,
+            download_file_fn=_fake_fetch,
+        )
+        assert resumed.downloaded_videos == 0
+        assert resumed.skipped_existing_videos == 3
+
+        try:
+            link_path = ensure_val_scene_symlink(drive_root, raw_root)
+            assert link_path.is_symlink()
+            # Idempotent second symlink call returns existing link cleanly.
+            assert ensure_val_scene_symlink(drive_root, raw_root) == link_path
+        except OSError:
+            # Windows without Developer Mode may forbid directory symlinks.
+            pass
+
+        removed = cleanup_raw_download_dir(raw_root)
+        assert removed >= 4  # ground_truth.json + 3 local mp4s
+        assert not raw_root.exists()
+        # Drive validation directory and video MUST remain completely untouched!
+        assert sentinel.is_file()
+        assert sentinel.read_bytes() == b"drive_val_video"

@@ -27,7 +27,8 @@ def main(
     data_root: Path | None = typer.Option(  # noqa: B008
         None,
         "--data-root",
-        help="Optional AI City dataset root directory override.",
+        "--raw-root",
+        help="Optional AI City dataset root directory override (e.g. /content/raw_aicity).",
     ),
     out: Path | None = typer.Option(  # noqa: B008
         None,

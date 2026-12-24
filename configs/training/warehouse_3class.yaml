@@ -20,10 +20,10 @@ dataset:
     - MTMC_Tracking_2026/train/Warehouse_019
   val_scenes:
     - MTMC_Tracking_2026/val/Warehouse_020
-  frame_stride: 45
-  max_frames_per_video: 200
-  max_cameras_per_scene: 4
-  min_box_area_px: 400.0
+  frame_stride: 60
+  max_frames_per_video: 150
+  max_cameras_per_scene: null
+  min_box_area_px: 256.0
   max_empty_ratio: 0.05
   require_all_classes_in_train: true
   image_ext: ".jpg"
@@ -34,16 +34,16 @@ training:
   dataset_yaml: "${DATASET_ROOT:-/content/datasets/warehouse_3class}/dataset.yaml"
   output_dir: "${OUTPUT_ROOT:-outputs}/training/warehouse_3class"
   run_name: "yolo11s_warehouse_3class"
-  epochs: 50
+  epochs: 60
   imgsz: 1280
   # Accepts positive int, -1 (Ultralytics auto), or float in (0, 1] for auto-VRAM fill
   batch: 0.80
   device: "auto"
-  # "disk" (safe default for T4 RAM), "ram" (L4/A100 high-RAM), or false
-  cache: "disk"
-  workers: 4
+  # Set false for large 1280px multi-camera runs on local SSD to avoid disk/RAM cache overhead
+  cache: false
+  workers: 8
   amp: true
-  patience: 30
+  patience: 25
   seed: 42
   lr0: 0.005
   cos_lr: true
