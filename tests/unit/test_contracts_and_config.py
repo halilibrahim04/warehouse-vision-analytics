@@ -456,12 +456,22 @@ class TestPackagingAndColabCompatibility:
         assert "stream_subprocess_output" in train_code
         assert "Drive" in train_code
         assert "F5" in train_code
-        assert 'BASE_MODEL = "yolo11s.pt"' in train_code
+        assert 'BASE_MODEL = "yolo11m.pt"' in train_code
+        assert 'DATASET_TAR_PATH = DRIVE_ROOT / "datasets" / "warehouse_3class_13k.tar"' in (
+            train_code
+        )
+        assert "USE_DATASET_CACHE_TAR = True" in train_code
+        assert "FORCE_REBUILD_DATASET = False" in train_code
+        assert 'RESUME_RUN_TAG = ""' in train_code
+        assert "PREP_ONLY = False" in train_code
         assert 'RAW_DATA_ROOT = "/content/raw_aicity"' in train_code
         assert "CLEANUP_RAW_AFTER_PREP = True" in train_code
         assert "MIN_BOX_AREA_PX = 256.0" in train_code
         assert "DO_DOWNLOAD = True" in train_code
         assert "download_selected_aicity_scenes" in train_code
+        assert "pack_dataset_tar" in train_code
+        assert "extract_dataset_tar" in train_code
+        assert "prepare_resume_workspace" in train_code
         assert "cleanup_raw_download_dir" in train_code
         assert "FRAME_STRIDE = 60" in train_code
         assert "MAX_FRAMES_PER_VIDEO = 150" in train_code
@@ -470,6 +480,8 @@ class TestPackagingAndColabCompatibility:
         assert "IMGSZ = 1280" in train_code
         assert "--raw-root" in train_code
         assert "--min-box-area-px" in train_code
+        assert "--checkpoint-sync-dir" in train_code
+        assert "--resume" in train_code
         assert "--base-model" in train_code
         assert "--patience" in train_code
         assert "--imgsz" in train_code

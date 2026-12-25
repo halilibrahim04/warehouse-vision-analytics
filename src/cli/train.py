@@ -84,6 +84,16 @@ def main(
         "--export-onnx",
         help="Also export best.onnx alongside best.pt.",
     ),
+    checkpoint_sync_dir: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--checkpoint-sync-dir",
+        help="Optional directory to atomically sync last.pt, best.pt, and results.csv every epoch.",
+    ),
+    resume: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--resume",
+        help="Optional path to a previous last.pt checkpoint to resume interrupted training.",
+    ),
 ) -> None:
     """Fine-tune Ultralytics YOLO on the 3-class warehouse dataset."""
     try:
@@ -100,6 +110,8 @@ def main(
             cache=cache,
             workers=workers,
             export_onnx=True if export_onnx else None,
+            checkpoint_sync_dir=checkpoint_sync_dir,
+            resume=resume,
         )
     except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
         typer.secho(f"Training failed: {exc}", fg=typer.colors.RED, err=True)

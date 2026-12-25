@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import statistics
+import tarfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -350,3 +351,80 @@ def download_selected_aicity_scenes(
         val_symlink_path=val_link,
         per_scene=tuple(selections),
     )
+
+
+def pack_dataset_tar(dataset_dir: str | Path, tar_path: str | Path) -> Path:
+    """Pack `dataset_dir` into an uncompressed `.tar` archive using atomic temp-file rename."""
+    src_dir = Path(dataset_dir)
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"Dataset directory not found for archiving: {src_dir}")
+
+    dst_tar = Path(tar_path)
+    dst_tar.parent.mkdir(parents=True, exist_ok=True)
+    tmp_tar = dst_tar.parent / f".{dst_tar.name}.tmp.{os.getpid()}"
+    try:
+        with tarfile.open(tmp_tar, mode="w") as archive:
+            archive.add(src_dir, arcname=src_dir.name)
+        os.replace(tmp_tar, dst_tar)
+    except Exception:
+        if tmp_tar.exists():
+            tmp_tar.unlink(missing_ok=True)
+        raise
+    return dst_tar
+
+
+def extract_dataset_tar(
+    tar_path: str | Path,
+    extract_parent_dir: str | Path,
+    *,
+    expected_dir_name: str = "warehouse_3class",
+) -> Path:
+    """Extract an uncompressed dataset `.tar` archive and validate `dataset.yaml` + stats."""
+    archive_path = Path(tar_path)
+    if not archive_path.is_file():
+        raise FileNotFoundError(f"Cached dataset archive not found: {archive_path}")
+
+    parent_dir = Path(extract_parent_dir)
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive_path, mode="r") as archive:
+        archive.extractall(path=parent_dir, filter="data")
+
+    extracted_dir = parent_dir / expected_dir_name
+    dataset_yaml = extracted_dir / "dataset.yaml"
+    dataset_stats = extracted_dir / "dataset_stats.json"
+    if not dataset_yaml.is_file() or not dataset_stats.is_file():
+        raise FileNotFoundError(
+            f"Extracted dataset archive at '{extracted_dir}' is missing "
+            "dataset.yaml or dataset_stats.json"
+        )
+    return extracted_dir
+
+
+def prepare_resume_workspace(
+    drive_export_dir: str | Path,
+    local_train_out: str | Path,
+    *,
+    run_name: str = "yolo11s_warehouse_3class",
+) -> Path:
+    """Restore Drive `last.pt` (and optional `best.pt`/`results.csv`) into local Ultralytics run."""
+    drive_dir = Path(drive_export_dir)
+    src_last = drive_dir / "last.pt"
+    if not src_last.is_file():
+        raise FileNotFoundError(f"Cannot resume: 'last.pt' not found in '{drive_dir}'")
+
+    local_run_dir = Path(local_train_out) / "ultralytics_runs" / run_name
+    weights_dir = local_run_dir / "weights"
+    weights_dir.mkdir(parents=True, exist_ok=True)
+
+    dst_last = weights_dir / "last.pt"
+    shutil.copy2(src_last, dst_last)
+
+    src_best = drive_dir / "best.pt"
+    if src_best.is_file():
+        shutil.copy2(src_best, weights_dir / "best.pt")
+
+    src_results = drive_dir / "results.csv"
+    if src_results.is_file():
+        shutil.copy2(src_results, local_run_dir / "results.csv")
+
+    return dst_last

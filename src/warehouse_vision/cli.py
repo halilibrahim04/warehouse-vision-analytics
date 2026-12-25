@@ -165,6 +165,8 @@ def execute_train(
     cache: str | None = None,
     workers: int | None = None,
     export_onnx: bool | None = None,
+    checkpoint_sync_dir: Path | None = None,
+    resume: Path | None = None,
 ) -> TrainingResult:
     """Shared entry point for `warehouse-vision train` and `src.cli.train`."""
     parsed = load_training_config(config)
@@ -183,6 +185,8 @@ def execute_train(
         cache_override=cache_val,
         workers_override=workers,
         export_onnx_override=export_onnx,
+        checkpoint_sync_dir=checkpoint_sync_dir,
+        resume_path=resume,
     )
 
 
@@ -598,6 +602,16 @@ def train_cmd(
         "--export-onnx",
         help="Also export best.onnx alongside best.pt.",
     ),
+    checkpoint_sync_dir: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--checkpoint-sync-dir",
+        help="Optional directory to atomically sync last.pt, best.pt, and results.csv every epoch.",
+    ),
+    resume: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--resume",
+        help="Optional path to a previous last.pt checkpoint to resume interrupted training.",
+    ),
 ) -> None:
     """Fine-tune Ultralytics YOLO on the 3-class warehouse dataset."""
     try:
@@ -614,6 +628,8 @@ def train_cmd(
             cache=cache,
             workers=workers,
             export_onnx=True if export_onnx else None,
+            checkpoint_sync_dir=checkpoint_sync_dir,
+            resume=resume,
         )
     except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
         typer.secho(f"Training failed: {exc}", fg=typer.colors.RED, err=True)

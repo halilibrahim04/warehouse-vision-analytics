@@ -25,6 +25,7 @@ from warehouse_vision.training.dataset_builder import (
     load_dataset_build_config,
 )
 from warehouse_vision.training.finetune import (
+    FINAL_REPORT_ARTIFACTS,
     TrainingConfig,
     load_training_config,
     parse_batch_value,
@@ -35,6 +36,9 @@ from warehouse_vision.training.scene_download import (
     cleanup_raw_download_dir,
     download_selected_aicity_scenes,
     ensure_val_scene_symlink,
+    extract_dataset_tar,
+    pack_dataset_tar,
+    prepare_resume_workspace,
     select_diverse_cameras_from_gt,
 )
 
@@ -506,12 +510,188 @@ class TestTrainingConfigAndRunner:
             batch="0.80",
             cache="false",
             workers=6,
+            checkpoint_sync_dir=tmp_path / "sync",
+            resume=tmp_path / "last.pt",
         )
         assert captured["base_model_override"] == "yolo11m.pt"
         assert captured["patience_override"] == 20
         assert captured["batch_override"] == pytest.approx(0.80)
         assert captured["cache_override"] is False
         assert captured["workers_override"] == 6
+        assert captured["checkpoint_sync_dir"] == tmp_path / "sync"
+        assert captured["resume_path"] == tmp_path / "last.pt"
+
+        # Verify CLI parsing of --checkpoint-sync-dir and --resume on both entrypoints.
+        cli_captured: dict[str, Any] = {}
+
+        def _fake_exec_train(**kwargs: Any) -> Any:
+            cli_captured.update(kwargs)
+            return type(
+                "_FakeTrainRes",
+                (),
+                {
+                    "summary": {"metrics": {"mAP50": 0.8, "mAP50_95": 0.6}},
+                    "best_weights_path": tmp_path / "best.pt",
+                    "summary_json_path": tmp_path / "train_summary.json",
+                },
+            )()
+
+        monkeypatch.setattr("warehouse_vision.cli.execute_train", _fake_exec_train)
+        monkeypatch.setattr("src.cli.train.execute_train", _fake_exec_train)
+        runner = CliRunner()
+        res_main = runner.invoke(
+            app,
+            [
+                "train",
+                "--config",
+                str(TRAIN_CONFIG_YAML),
+                "--checkpoint-sync-dir",
+                str(tmp_path / "sync_cli"),
+                "--resume",
+                str(tmp_path / "ckpt_last.pt"),
+            ],
+        )
+        assert res_main.exit_code == 0
+        assert cli_captured["checkpoint_sync_dir"] == tmp_path / "sync_cli"
+        assert cli_captured["resume"] == tmp_path / "ckpt_last.pt"
+
+        cli_captured.clear()
+        res_compat = runner.invoke(
+            train_app,
+            [
+                "--config",
+                str(TRAIN_CONFIG_YAML),
+                "--checkpoint-sync-dir",
+                str(tmp_path / "sync_compat"),
+                "--resume",
+                str(tmp_path / "compat_last.pt"),
+            ],
+        )
+        assert res_compat.exit_code == 0
+        assert cli_captured["checkpoint_sync_dir"] == tmp_path / "sync_compat"
+        assert cli_captured["resume"] == tmp_path / "compat_last.pt"
+
+    def test_checkpoint_sync_callback_plots_and_resume_flow(self, tmp_path: Path) -> None:
+        ds_yaml = tmp_path / "dataset.yaml"
+        ds_yaml.write_text("path: .\ntrain: images/train\nval: images/val\n", encoding="utf-8")
+        tr_cfg = load_training_config(TRAIN_CONFIG_YAML)
+        sync_dir = tmp_path / "drive_sync"
+
+        class _FakeTrainer:
+            def __init__(self, save_dir: Path) -> None:
+                self.save_dir = save_dir
+
+        class _FakeTrainResults:
+            def __init__(self, save_dir: Path) -> None:
+                self.save_dir = save_dir
+                self.results_dict = {
+                    "metrics/mAP50(B)": 0.85,
+                    "metrics/mAP50-95(B)": 0.64,
+                    "metrics/precision(B)": 0.90,
+                    "metrics/recall(B)": 0.80,
+                }
+
+        registered_events: list[str] = []
+        train_calls: list[dict[str, Any]] = []
+        loaded_sources: list[str] = []
+
+        class _CallbackAwareYOLO:
+            def __init__(self, source: str, save_dir: Path) -> None:
+                self._source = source
+                self._save_dir = save_dir
+                self._callbacks: dict[str, list[Any]] = {}
+                self.trainer = _FakeTrainer(save_dir)
+
+            def add_callback(self, event: str, func: Any) -> None:
+                registered_events.append(event)
+                self._callbacks.setdefault(event, []).append(func)
+
+            def train(self, **kwargs: Any) -> _FakeTrainResults:
+                train_calls.append(dict(kwargs))
+                weights_dir = self._save_dir / "weights"
+                weights_dir.mkdir(parents=True, exist_ok=True)
+                # Simulate epoch 1 -> epoch 2 updates and trigger `on_fit_epoch_end`.
+                for ep in (1, 2):
+                    (weights_dir / "last.pt").write_bytes(f"last_ep{ep}".encode())
+                    (weights_dir / "best.pt").write_bytes(f"best_ep{ep}".encode())
+                    (self._save_dir / "results.csv").write_text(f"epoch\n{ep}\n", encoding="utf-8")
+                    for cb in self._callbacks.get("on_fit_epoch_end", []):
+                        cb(self.trainer)
+
+                for plot_name in FINAL_REPORT_ARTIFACTS:
+                    if plot_name != "results.csv":
+                        (self._save_dir / plot_name).write_bytes(b"png_bytes")
+                return _FakeTrainResults(self._save_dir)
+
+        fresh_out = tmp_path / "fresh_out"
+        fresh_save_dir = fresh_out / "ultralytics_runs" / tr_cfg.run_name
+
+        def _fresh_loader(src: str) -> _CallbackAwareYOLO:
+            loaded_sources.append(src)
+            return _CallbackAwareYOLO(src, fresh_save_dir)
+
+        fresh_res = run_finetune(
+            tr_cfg,
+            base_model_override="yolo11m.pt",
+            dataset_yaml_override=ds_yaml,
+            output_dir_override=fresh_out,
+            device_override="cpu",
+            epochs_override=2,
+            checkpoint_sync_dir=sync_dir,
+            model_loader=_fresh_loader,
+        )
+        assert registered_events == ["on_fit_epoch_end"]
+        assert loaded_sources == ["yolo11m.pt"]
+        assert train_calls[-1]["epochs"] == 2
+        assert (sync_dir / "last.pt").read_bytes() == b"last_ep2"
+        assert (sync_dir / "best.pt").read_bytes() == b"best_ep2"
+        assert "2" in (sync_dir / "results.csv").read_text(encoding="utf-8")
+        assert not list(sync_dir.glob("*.tmp.*"))
+        for plot_name in FINAL_REPORT_ARTIFACTS:
+            assert (fresh_out / plot_name).is_file()
+            assert (sync_dir / plot_name).is_file()
+        assert (sync_dir / "train_summary.json").is_file()
+        assert fresh_res.summary["checkpoint_sync_dir"] == str(sync_dir)
+        assert fresh_res.summary["resumed_from"] is None
+
+        # Now resume from Drive sync folder in a brand-new local workspace.
+        resumed_out = tmp_path / "resumed_out"
+        restored_last = prepare_resume_workspace(sync_dir, resumed_out, run_name=tr_cfg.run_name)
+        assert restored_last.is_file()
+        assert restored_last.read_bytes() == b"last_ep2"
+        assert (restored_last.parent.parent / "results.csv").is_file()
+
+        resumed_sync_dir = tmp_path / "drive_sync_resumed"
+        resumed_save_dir = restored_last.parent.parent
+
+        def _resume_loader(src: str) -> _CallbackAwareYOLO:
+            loaded_sources.append(src)
+            return _CallbackAwareYOLO(src, resumed_save_dir)
+
+        resumed_res = run_finetune(
+            tr_cfg,
+            output_dir_override=resumed_out,
+            checkpoint_sync_dir=resumed_sync_dir,
+            resume_path=restored_last,
+            model_loader=_resume_loader,
+        )
+        assert loaded_sources[-1] == str(restored_last)
+        assert train_calls[-1] == {"resume": True}
+        assert registered_events == ["on_fit_epoch_end", "on_fit_epoch_end"]
+        assert (resumed_sync_dir / "last.pt").read_bytes() == b"last_ep2"
+        assert (resumed_sync_dir / "best.pt").read_bytes() == b"best_ep2"
+        assert (resumed_out / "best.pt").is_file()
+        assert (resumed_out / "train_summary.json").is_file()
+        assert resumed_res.summary["resumed_from"] == str(restored_last)
+
+        # Missing resume checkpoint raises FileNotFoundError cleanly.
+        with pytest.raises(FileNotFoundError, match="Resume checkpoint not found"):
+            run_finetune(
+                tr_cfg,
+                output_dir_override=tmp_path / "missing_resume_out",
+                resume_path=tmp_path / "does_not_exist_last.pt",
+                model_loader=_resume_loader,
+            )
 
     def test_prepare_dataset_and_train_cli_error_handling(self, tmp_path: Path) -> None:
         runner = CliRunner()
@@ -733,3 +913,26 @@ class TestSelectiveSceneDownloader:
         # Drive validation directory and video MUST remain completely untouched!
         assert sentinel.is_file()
         assert sentinel.read_bytes() == b"drive_val_video"
+
+    def test_pack_and_extract_dataset_tar_atomic_roundtrip(self, tmp_path: Path) -> None:
+        src_ds = tmp_path / "src_datasets" / "warehouse_3class"
+        (src_ds / "images" / "train").mkdir(parents=True)
+        (src_ds / "images" / "train" / "f0.jpg").write_bytes(b"jpeg_bytes")
+        (src_ds / "dataset.yaml").write_text("path: .\ntrain: images/train\n", encoding="utf-8")
+        (src_ds / "dataset_stats.json").write_text(
+            json.dumps({"splits": {"train": {"total_images": 1}}}),
+            encoding="utf-8",
+        )
+
+        tar_dst = tmp_path / "drive_cache" / "warehouse_3class_13k.tar"
+        packed = pack_dataset_tar(src_ds, tar_dst)
+        assert packed == tar_dst
+        assert tar_dst.is_file()
+        assert not list(tar_dst.parent.glob("*.tmp.*"))
+
+        extract_parent = tmp_path / "extracted_datasets"
+        extracted = extract_dataset_tar(tar_dst, extract_parent)
+        assert extracted == extract_parent / "warehouse_3class"
+        assert (extracted / "dataset.yaml").is_file()
+        assert (extracted / "dataset_stats.json").is_file()
+        assert (extracted / "images" / "train" / "f0.jpg").read_bytes() == b"jpeg_bytes"
