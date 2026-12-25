@@ -24,6 +24,11 @@ def main(
         "-c",
         help="Path to training YAML configuration.",
     ),
+    base_model: str | None = typer.Option(
+        None,
+        "--base-model",
+        help="Optional override for base pretrained YOLO weights (e.g. yolo11s.pt, yolo11m.pt).",
+    ),
     dataset_yaml: Path | None = typer.Option(  # noqa: B008
         None,
         "--dataset-yaml",
@@ -45,6 +50,12 @@ def main(
         "--epochs",
         min=1,
         help="Optional override for number of training epochs.",
+    ),
+    patience: int | None = typer.Option(
+        None,
+        "--patience",
+        min=0,
+        help="Optional override for EarlyStopping patience (0 disables early stopping).",
     ),
     imgsz: int | None = typer.Option(
         None,
@@ -73,20 +84,34 @@ def main(
         "--export-onnx",
         help="Also export best.onnx alongside best.pt.",
     ),
+    checkpoint_sync_dir: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--checkpoint-sync-dir",
+        help="Optional directory to atomically sync last.pt, best.pt, and results.csv every epoch.",
+    ),
+    resume: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--resume",
+        help="Optional path to a previous last.pt checkpoint to resume interrupted training.",
+    ),
 ) -> None:
     """Fine-tune Ultralytics YOLO on the 3-class warehouse dataset."""
     try:
         result = execute_train(
             config=config,
+            base_model=base_model,
             dataset_yaml=dataset_yaml,
             out=out,
             device=device,
             epochs=epochs,
+            patience=patience,
             imgsz=imgsz,
             batch=batch,
             cache=cache,
             workers=workers,
             export_onnx=True if export_onnx else None,
+            checkpoint_sync_dir=checkpoint_sync_dir,
+            resume=resume,
         )
     except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
         typer.secho(f"Training failed: {exc}", fg=typer.colors.RED, err=True)

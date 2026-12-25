@@ -154,15 +154,19 @@ def execute_prepare_dataset(
 def execute_train(
     *,
     config: Path,
+    base_model: str | None = None,
     dataset_yaml: Path | None = None,
     out: Path | None = None,
     device: str | None = None,
     epochs: int | None = None,
+    patience: int | None = None,
     imgsz: int | None = None,
     batch: str | None = None,
     cache: str | None = None,
     workers: int | None = None,
     export_onnx: bool | None = None,
+    checkpoint_sync_dir: Path | None = None,
+    resume: Path | None = None,
 ) -> TrainingResult:
     """Shared entry point for `warehouse-vision train` and `src.cli.train`."""
     parsed = load_training_config(config)
@@ -170,15 +174,19 @@ def execute_train(
     cache_val = parse_cache_value(cache) if cache is not None else None
     return run_finetune(
         parsed,
+        base_model_override=base_model,
         dataset_yaml_override=dataset_yaml,
         output_dir_override=out,
         device_override=device,
         epochs_override=epochs,
+        patience_override=patience,
         imgsz_override=imgsz,
         batch_override=batch_val,
         cache_override=cache_val,
         workers_override=workers,
         export_onnx_override=export_onnx,
+        checkpoint_sync_dir=checkpoint_sync_dir,
+        resume_path=resume,
     )
 
 
@@ -288,10 +296,10 @@ def run_cmd(
     mot = summary.get("mot_metrics")
     mot_str = ""
     if isinstance(mot, dict):
-        mot_str = (
-            f" | HOTA={mot['hota']:.4f} IDF1={mot['idf1']:.4f} "
-            f"MOTA={mot['mota']:.4f} IDSW={mot['idsw']}"
-        )
+        hota_s = f"{mot['hota']:.4f}" if mot.get("hota") is not None else "-"
+        idf1_s = f"{mot['idf1']:.4f}" if mot.get("idf1") is not None else "-"
+        mota_s = f"{mot['mota']:.4f}" if mot.get("mota") is not None else "-"
+        mot_str = f" | HOTA={hota_s} IDF1={idf1_s} MOTA={mota_s} IDSW={mot['idsw']}"
 
     typer.secho(
         f"Completed camera='{summary['camera_id']}' | "
@@ -367,9 +375,14 @@ def evaluate_cmd(
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
+    hota_s = f"{result.hota:.4f}" if result.hota is not None else "-"
+    deta_s = f"{result.deta:.4f}" if result.deta is not None else "-"
+    assa_s = f"{result.assa:.4f}" if result.assa is not None else "-"
+    idf1_s = f"{result.idf1:.4f}" if result.idf1 is not None else "-"
+    mota_s = f"{result.mota:.4f}" if result.mota is not None else "-"
     typer.secho(
-        f"MOT Eval | HOTA={result.hota:.4f} (DetA={result.deta:.4f}, AssA={result.assa:.4f}) | "
-        f"IDF1={result.idf1:.4f} | MOTA={result.mota:.4f} | IDSW={result.idsw}",
+        f"MOT Eval | HOTA={hota_s} (DetA={deta_s}, AssA={assa_s}) | "
+        f"IDF1={idf1_s} | MOTA={mota_s} | IDSW={result.idsw}",
         fg=typer.colors.GREEN,
     )
 
@@ -450,7 +463,8 @@ def prepare_dataset_cmd(
     data_root: Path | None = typer.Option(  # noqa: B008
         None,
         "--data-root",
-        help="Optional AI City dataset root directory override.",
+        "--raw-root",
+        help="Optional AI City dataset root directory override (e.g. /content/raw_aicity).",
     ),
     out: Path | None = typer.Option(  # noqa: B008
         None,
@@ -528,6 +542,11 @@ def train_cmd(
         "-c",
         help="Path to training YAML configuration.",
     ),
+    base_model: str | None = typer.Option(
+        None,
+        "--base-model",
+        help="Optional override for base pretrained YOLO weights (e.g. yolo11s.pt, yolo11m.pt).",
+    ),
     dataset_yaml: Path | None = typer.Option(  # noqa: B008
         None,
         "--dataset-yaml",
@@ -549,6 +568,12 @@ def train_cmd(
         "--epochs",
         min=1,
         help="Optional override for number of training epochs.",
+    ),
+    patience: int | None = typer.Option(
+        None,
+        "--patience",
+        min=0,
+        help="Optional override for EarlyStopping patience (0 disables early stopping).",
     ),
     imgsz: int | None = typer.Option(
         None,
@@ -577,20 +602,34 @@ def train_cmd(
         "--export-onnx",
         help="Also export best.onnx alongside best.pt.",
     ),
+    checkpoint_sync_dir: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--checkpoint-sync-dir",
+        help="Optional directory to atomically sync last.pt, best.pt, and results.csv every epoch.",
+    ),
+    resume: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--resume",
+        help="Optional path to a previous last.pt checkpoint to resume interrupted training.",
+    ),
 ) -> None:
     """Fine-tune Ultralytics YOLO on the 3-class warehouse dataset."""
     try:
         result = execute_train(
             config=config,
+            base_model=base_model,
             dataset_yaml=dataset_yaml,
             out=out,
             device=device,
             epochs=epochs,
+            patience=patience,
             imgsz=imgsz,
             batch=batch,
             cache=cache,
             workers=workers,
             export_onnx=True if export_onnx else None,
+            checkpoint_sync_dir=checkpoint_sync_dir,
+            resume=resume,
         )
     except (ConfigError, FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
         typer.secho(f"Training failed: {exc}", fg=typer.colors.RED, err=True)
