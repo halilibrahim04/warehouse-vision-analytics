@@ -432,7 +432,9 @@ class TestPackagingAndColabCompatibility:
         sweep = load_sweep_config(
             REPO_ROOT / "configs" / "benchmarks" / "warehouse_3class_eval.yaml"
         )
-        assert len(sweep.resolved_experiments()) == 2
+        assert len(sweep.resolved_experiments()) >= 3
+        for exp in sweep.resolved_experiments():
+            assert exp.imgsz == 960
         for scene in sweep.scenes:
             assert scene.cameras == ["Camera_0000.mp4", "Camera_0001.mp4", "Camera_0002.mp4"]
 
