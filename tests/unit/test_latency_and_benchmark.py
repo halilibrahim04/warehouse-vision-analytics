@@ -88,13 +88,25 @@ class TestBenchmarkSweepAndRunner:
             REPO_ROOT / "configs" / "benchmarks" / "warehouse_3class_eval.yaml"
         )
         exps_3c = {e.name: e for e in eval_3c.resolved_experiments()}
-        assert set(exps_3c.keys()) == {"ft3c_1280_c15_bs_tuned", "ft3c_960_c15_bs_tuned"}
+        assert set(exps_3c.keys()) == {
+            "ft3c_1280_c15_hi25_new30",
+            "ft3c_1280_c10_hi18_new22",
+            "ft3c_960_c15_hi25_new30",
+            "ft3c_960_c10_hi18_new22",
+        }
+        assert {e.imgsz for e in exps_3c.values()} == {960, 1280}
         for exp in exps_3c.values():
             assert exp.tracker_type == TrackerType.BOTSORT
             assert exp.use_reid is False
-            assert exp.conf_threshold == pytest.approx(0.15)
-            assert exp.track_high_thresh == pytest.approx(0.25)
-            assert exp.new_track_thresh == pytest.approx(0.30)
+            assert exp.track_buffer == 45
+        for name in ("ft3c_1280_c15_hi25_new30", "ft3c_960_c15_hi25_new30"):
+            assert exps_3c[name].conf_threshold == pytest.approx(0.15)
+            assert exps_3c[name].track_high_thresh == pytest.approx(0.25)
+            assert exps_3c[name].new_track_thresh == pytest.approx(0.30)
+        for name in ("ft3c_1280_c10_hi18_new22", "ft3c_960_c10_hi18_new22"):
+            assert exps_3c[name].conf_threshold == pytest.approx(0.10)
+            assert exps_3c[name].track_high_thresh == pytest.approx(0.18)
+            assert exps_3c[name].new_track_thresh == pytest.approx(0.22)
         for scene in eval_3c.scenes:
             assert scene.cameras == ["Camera_0000.mp4", "Camera_0001.mp4", "Camera_0002.mp4"]
 

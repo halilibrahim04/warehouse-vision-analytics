@@ -27,10 +27,12 @@ from warehouse_vision.training.dataset_builder import (
 from warehouse_vision.training.finetune import (
     FINAL_REPORT_ARTIFACTS,
     TrainingConfig,
+    collect_diagnostic_artifacts,
     load_training_config,
     parse_batch_value,
     parse_cache_value,
     run_finetune,
+    sync_final_artifacts,
 )
 from warehouse_vision.training.scene_download import (
     cleanup_raw_download_dir,
@@ -44,6 +46,7 @@ from warehouse_vision.training.scene_download import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_CONFIG_YAML = REPO_ROOT / "configs" / "training" / "warehouse_3class.yaml"
+CALIB_CONFIG_YAML = REPO_ROOT / "configs" / "training" / "warehouse_3class_calibration.yaml"
 
 
 class TestDatasetBuilder:
@@ -327,6 +330,298 @@ class TestTrainingConfigAndRunner:
         assert tr_cfg.hsv_v == pytest.approx(0.60)
         assert tr_cfg.scale == pytest.approx(0.60)
         assert tr_cfg.mixup == pytest.approx(0.05)
+
+    def test_repo_calibration_yaml_matches_1280_nomosaic_profile(self) -> None:
+        ds_cfg = load_dataset_build_config(CALIB_CONFIG_YAML)
+        assert len(ds_cfg.train_scenes) == 11
+        assert [Path(s).name for s in ds_cfg.val_scenes] == ["Warehouse_020"]
+        assert "Warehouse_021" not in [Path(s).name for s in ds_cfg.train_scenes]
+
+        tr_cfg = load_training_config(CALIB_CONFIG_YAML, env={"WEIGHTS_ROOT": "/drive/models"})
+        assert tr_cfg.base_model == "/drive/models/warehouse_3class_best.pt"
+        assert tr_cfg.run_name == "yolo11m_warehouse_3class_calibration"
+        assert tr_cfg.epochs == 12
+        assert tr_cfg.imgsz == 1280
+        assert tr_cfg.patience == 0
+        assert tr_cfg.optimizer == "SGD"
+        assert tr_cfg.lr0 == pytest.approx(0.001)
+        assert tr_cfg.lrf == pytest.approx(0.05)
+        assert tr_cfg.warmup_epochs == pytest.approx(1.0)
+        assert tr_cfg.mosaic == pytest.approx(0.0)
+        assert tr_cfg.mixup == pytest.approx(0.0)
+        assert tr_cfg.close_mosaic == 0
+        assert tr_cfg.scale == pytest.approx(0.30)
+        assert tr_cfg.hsv_h == pytest.approx(0.10)
+        assert tr_cfg.hsv_s == pytest.approx(0.70)
+        assert tr_cfg.hsv_v == pytest.approx(0.60)
+
+    def test_calibration_overrides_and_auto_run_name_forward_cleanly(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ds_yaml = tmp_path / "dataset.yaml"
+        ds_yaml.write_text("path: .\ntrain: images/train\nval: images/val\n", encoding="utf-8")
+        tr_cfg = load_training_config(TRAIN_CONFIG_YAML)
+
+        captured_kwargs: dict[str, Any] = {}
+
+        class _FakeYOLO:
+            def train(self, **kwargs: Any) -> Any:
+                captured_kwargs.update(kwargs)
+                run_dir = Path(kwargs["project"]) / kwargs["name"]
+                (run_dir / "weights").mkdir(parents=True, exist_ok=True)
+                (run_dir / "weights" / "best.pt").write_bytes(b"calib_best")
+                return type(
+                    "_Res",
+                    (),
+                    {"save_dir": run_dir, "results_dict": {"metrics/mAP50(B)": 0.86}},
+                )()
+
+        # 1. Auto-derived run_name updates yolo11s_warehouse_3class -> yolo11m_warehouse_3class.
+        res_auto = run_finetune(
+            tr_cfg,
+            base_model_override="yolo11m.pt",
+            dataset_yaml_override=ds_yaml,
+            output_dir_override=tmp_path / "auto_name_out",
+            device_override="cpu",
+            epochs_override=12,
+            patience_override=0,
+            optimizer_override="SGD",
+            lr0_override=0.001,
+            lrf_override=0.05,
+            warmup_epochs_override=1.0,
+            scale_override=0.30,
+            mosaic_override=0.0,
+            mixup_override=0.0,
+            close_mosaic_override=0,
+            model_loader=lambda _w: _FakeYOLO(),
+        )
+        assert captured_kwargs["name"] == "yolo11m_warehouse_3class"
+        assert captured_kwargs["epochs"] == 12
+        assert captured_kwargs["patience"] == 0
+        assert captured_kwargs["optimizer"] == "SGD"
+        assert captured_kwargs["lr0"] == pytest.approx(0.001)
+        assert captured_kwargs["lrf"] == pytest.approx(0.05)
+        assert captured_kwargs["warmup_epochs"] == pytest.approx(1.0)
+        assert captured_kwargs["scale"] == pytest.approx(0.30)
+        assert captured_kwargs["mosaic"] == pytest.approx(0.0)
+        assert captured_kwargs["mixup"] == pytest.approx(0.0)
+        assert captured_kwargs["close_mosaic"] == 0
+        assert res_auto.summary["run_name"] == "yolo11m_warehouse_3class"
+        assert res_auto.summary["base_model"] == "yolo11m.pt"
+        assert res_auto.summary["optimizer"] == "SGD"
+        assert res_auto.summary["lr0"] == pytest.approx(0.001)
+        assert res_auto.summary["lrf"] == pytest.approx(0.05)
+        assert res_auto.summary["warmup_epochs"] == pytest.approx(1.0)
+        assert res_auto.summary["augmentations"]["mosaic"] == pytest.approx(0.0)
+        assert res_auto.summary["augmentations"]["mixup"] == pytest.approx(0.0)
+        assert res_auto.summary["augmentations"]["close_mosaic"] == 0
+        assert res_auto.summary["augmentations"]["scale"] == pytest.approx(0.30)
+
+        # 2. Verify CLI parsing of all calibration flags on both `warehouse-vision train`
+        #    and `src.cli.train`.
+        cli_captured: dict[str, Any] = {}
+
+        def _fake_exec_train(**kwargs: Any) -> Any:
+            cli_captured.update(kwargs)
+            return type(
+                "_FakeTrainRes",
+                (),
+                {
+                    "summary": {"metrics": {"mAP50": 0.86, "mAP50_95": 0.65}},
+                    "best_weights_path": tmp_path / "best.pt",
+                    "summary_json_path": tmp_path / "train_summary.json",
+                },
+            )()
+
+        monkeypatch.setattr("warehouse_vision.cli.execute_train", _fake_exec_train)
+        monkeypatch.setattr("src.cli.train.execute_train", _fake_exec_train)
+        runner = CliRunner()
+        calib_flags = [
+            "--config",
+            str(CALIB_CONFIG_YAML),
+            "--run-name",
+            "custom_calib_run",
+            "--optimizer",
+            "SGD",
+            "--mosaic",
+            "0.0",
+            "--mixup",
+            "0.0",
+            "--close-mosaic",
+            "0",
+            "--lr0",
+            "0.001",
+            "--lrf",
+            "0.05",
+            "--scale",
+            "0.3",
+            "--warmup-epochs",
+            "1.0",
+            "--patience",
+            "0",
+            "--export-onnx",
+        ]
+        res_main = runner.invoke(app, ["train", *calib_flags])
+        assert res_main.exit_code == 0, res_main.output
+        assert cli_captured["run_name"] == "custom_calib_run"
+        assert cli_captured["optimizer"] == "SGD"
+        assert cli_captured["mosaic"] == pytest.approx(0.0)
+        assert cli_captured["mixup"] == pytest.approx(0.0)
+        assert cli_captured["close_mosaic"] == 0
+        assert cli_captured["lr0"] == pytest.approx(0.001)
+        assert cli_captured["lrf"] == pytest.approx(0.05)
+        assert cli_captured["scale"] == pytest.approx(0.3)
+        assert cli_captured["warmup_epochs"] == pytest.approx(1.0)
+        assert cli_captured["patience"] == 0
+        assert cli_captured["export_onnx"] is True
+
+        cli_captured.clear()
+        res_compat = runner.invoke(train_app, [*calib_flags[:-1], "--no-export-onnx"])
+        assert res_compat.exit_code == 0, res_compat.output
+        assert cli_captured["mosaic"] == pytest.approx(0.0)
+        assert cli_captured["lr0"] == pytest.approx(0.001)
+        assert cli_captured["lrf"] == pytest.approx(0.05)
+        assert cli_captured["warmup_epochs"] == pytest.approx(1.0)
+        assert cli_captured["export_onnx"] is False
+
+    def test_resumed_metadata_all_diagnostic_plots_and_onnx_export(self, tmp_path: Path) -> None:
+        tr_cfg = load_training_config(TRAIN_CONFIG_YAML)
+        assert tr_cfg.base_model == "yolo11s.pt"
+        assert tr_cfg.run_name == "yolo11s_warehouse_3class"
+
+        resumed_out = tmp_path / "resumed_out"
+        sync_dir = tmp_path / "drive_sync"
+        run_dir = resumed_out / "ultralytics_runs" / "yolo11m_warehouse_3class"
+        (run_dir / "weights").mkdir(parents=True, exist_ok=True)
+        last_ckpt = run_dir / "weights" / "last.pt"
+        last_ckpt.write_bytes(b"last_ckpt_bytes")
+
+        export_calls: list[dict[str, Any]] = []
+
+        class _FakeInnerModel:
+            yaml = {"yaml_file": "yolo11m.yaml", "scale": "m"}
+
+        class _FakeTrainer:
+            def __init__(self, save_dir: Path) -> None:
+                self.save_dir = save_dir
+                self.model = _FakeInnerModel()
+                self.args = type(
+                    "_Args",
+                    (),
+                    {
+                        "model": str(last_ckpt),
+                        "name": "yolo11m_warehouse_3class",
+                        "epochs": 60,
+                        "patience": 25,
+                        "imgsz": 1280,
+                        "batch": 8,
+                        "lr0": 0.01,
+                        "lrf": 0.01,
+                        "warmup_epochs": 3.0,
+                        "mosaic": 0.8,
+                        "mixup": 0.05,
+                        "close_mosaic": 10,
+                    },
+                )()
+
+        class _FakeResumedYOLO:
+            def __init__(self) -> None:
+                self.ckpt = {
+                    "train_args": {
+                        "model": "yolo11m.pt",
+                        "name": "yolo11m_warehouse_3class",
+                        "imgsz": 1280,
+                    }
+                }
+                self.trainer = _FakeTrainer(run_dir)
+                self.model = _FakeInnerModel()
+
+            def add_callback(self, _event: str, _fn: Any) -> None:
+                return None
+
+            def train(self, **kwargs: Any) -> Any:
+                assert kwargs == {"resume": True}
+                (run_dir / "weights" / "best.pt").write_bytes(b"yolo11m_best")
+                (run_dir / "weights" / "last.pt").write_bytes(b"yolo11m_last")
+                for fname in (
+                    "results.csv",
+                    "args.yaml",
+                    "results.png",
+                    "confusion_matrix.png",
+                    "confusion_matrix_normalized.png",
+                    "BoxPR_curve.png",
+                    "BoxF1_curve.png",
+                    "BoxR_curve.svg",
+                    "labels.jpg",
+                    "val_batch0_labels.jpg",
+                    "val_batch0_pred.jpg",
+                ):
+                    (run_dir / fname).write_bytes(b"diag_data")
+                return type(
+                    "_Res",
+                    (),
+                    {"save_dir": run_dir, "results_dict": {"metrics/mAP50(B)": 0.82}},
+                )()
+
+            def export(self, **kwargs: Any) -> str:
+                export_calls.append(dict(kwargs))
+                onnx_file = run_dir / "weights" / "best.onnx"
+                onnx_file.write_bytes(b"onnx_bytes")
+                return str(onnx_file)
+
+        res = run_finetune(
+            tr_cfg,
+            output_dir_override=resumed_out,
+            checkpoint_sync_dir=sync_dir,
+            resume_path=last_ckpt,
+            export_onnx_override=True,
+            model_loader=lambda _src: _FakeResumedYOLO(),
+        )
+
+        # 1. Real YOLO11m metadata recovered despite yolo11s YAML defaults.
+        assert res.summary["base_model"] == "yolo11m.pt"
+        assert res.summary["run_name"] == "yolo11m_warehouse_3class"
+        assert res.summary["model_architecture"]["yaml_file"] == "yolo11m.yaml"
+        assert res.summary["model_architecture"]["scale"] == "m"
+        assert res.summary["imgsz"] == 1280
+        assert res.summary["batch"] == 8
+
+        # 2. ONNX exported during resume and recorded in summary + synced.
+        assert export_calls == [{"format": "onnx", "imgsz": 1280, "opset": 17, "simplify": True}]
+        assert res.onnx_path == resumed_out / "best.onnx"
+        assert res.onnx_path.is_file()
+        assert (sync_dir / "best.onnx").is_file()
+        assert res.summary["artifacts"]["best_onnx"] == "best.onnx"
+
+        # 3. Every .png / .jpg / .svg / results.csv / args.yaml plot copied to out_dir & sync_dir.
+        expected_plots = {
+            "results.csv",
+            "args.yaml",
+            "results.png",
+            "confusion_matrix.png",
+            "confusion_matrix_normalized.png",
+            "BoxPR_curve.png",
+            "BoxF1_curve.png",
+            "BoxR_curve.svg",
+            "labels.jpg",
+            "val_batch0_labels.jpg",
+            "val_batch0_pred.jpg",
+        }
+        assert {p.name for p in collect_diagnostic_artifacts(run_dir)} == expected_plots
+        assert set(res.summary["artifacts"]["reports"]) == expected_plots
+        for plot_name in expected_plots:
+            assert (resumed_out / plot_name).is_file()
+            assert (sync_dir / plot_name).is_file()
+
+        # 4. sync_final_artifacts mirrors weights, summary, logs, and all plots to Drive dir.
+        (resumed_out / "train.log").write_text("done\n", encoding="utf-8")
+        final_drive_dir = tmp_path / "final_drive_export"
+        synced = sync_final_artifacts(resumed_out, final_drive_dir)
+        synced_names = {p.name for p in synced}
+        assert expected_plots.issubset(synced_names)
+        assert {"best.pt", "last.pt", "best.onnx", "train_summary.json", "train.log"}.issubset(
+            synced_names
+        )
 
     def test_training_config_batch_cache_and_workers_validation(self) -> None:
         # Valid batch modes: positive int, -1, float VRAM fraction in (0, 1], "auto"
