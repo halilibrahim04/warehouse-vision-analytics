@@ -1,0 +1,65 @@
+# AI City MTMC_Tracking_2026 -> 3-Class Mosaic-Free 1280px Calibration Fine-Tuning Config
+# Starts fresh (resume=False) from trained `warehouse_3class_best.pt` weights to calibrate
+# full-frame 1280px confidence scores (especially small/distant pallet_truck detections)
+# without mosaic distortion.
+
+dataset:
+  data_root: "${DATA_ROOT:-data}"
+  output_dir: "${DATASET_ROOT:-/content/datasets/warehouse_3class}"
+  # 11-scene train split (Warehouse_021 strictly held-out for unseen domain testing).
+  train_scenes:
+    - MTMC_Tracking_2026/train/Warehouse_000
+    - MTMC_Tracking_2026/train/Warehouse_001
+    - MTMC_Tracking_2026/train/Warehouse_002
+    - MTMC_Tracking_2026/train/Warehouse_003
+    - MTMC_Tracking_2026/train/Warehouse_004
+    - MTMC_Tracking_2026/train/Warehouse_005
+    - MTMC_Tracking_2026/train/Warehouse_006
+    - MTMC_Tracking_2026/train/Warehouse_007
+    - MTMC_Tracking_2026/train/Warehouse_017
+    - MTMC_Tracking_2026/train/Warehouse_018
+    - MTMC_Tracking_2026/train/Warehouse_019
+  val_scenes:
+    - MTMC_Tracking_2026/val/Warehouse_020
+  frame_stride: 60
+  max_frames_per_video: 150
+  max_cameras_per_scene: null
+  min_box_area_px: 256.0
+  max_empty_ratio: 0.05
+  require_all_classes_in_train: true
+  image_ext: ".jpg"
+  jpeg_quality: 92
+
+training:
+  base_model: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
+  dataset_yaml: "${DATASET_ROOT:-/content/datasets/warehouse_3class}/dataset.yaml"
+  output_dir: "${OUTPUT_ROOT:-outputs}/training/warehouse_3class_calibration"
+  run_name: "yolo11m_warehouse_3class_calibration"
+  epochs: 12
+  imgsz: 1280
+  batch: 0.80
+  device: "auto"
+  cache: false
+  workers: 8
+  amp: true
+  # Disable EarlyStopping so all 12 mosaic-free calibration epochs complete
+  patience: 0
+  seed: 42
+  # Explicit SGD ensures Ultralytics honors lr0=0.001 instead of overriding under optimizer=auto
+  optimizer: "SGD"
+  lr0: 0.001
+  lrf: 0.05
+  warmup_epochs: 1.0
+  cos_lr: true
+  # Keep domain-robust lighting/color jitter; disable mosaic/mixup and tighten scale jitter
+  hsv_h: 0.10
+  hsv_s: 0.70
+  hsv_v: 0.60
+  scale: 0.30
+  translate: 0.10
+  fliplr: 0.50
+  mosaic: 0.0
+  mixup: 0.0
+  close_mosaic: 0
+  export_onnx: false
+  onnx_opset: 17

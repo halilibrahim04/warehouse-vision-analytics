@@ -432,9 +432,8 @@ class TestPackagingAndColabCompatibility:
         sweep = load_sweep_config(
             REPO_ROOT / "configs" / "benchmarks" / "warehouse_3class_eval.yaml"
         )
-        assert len(sweep.resolved_experiments()) >= 3
-        for exp in sweep.resolved_experiments():
-            assert exp.imgsz == 960
+        assert len(sweep.resolved_experiments()) == 4
+        assert {exp.imgsz for exp in sweep.resolved_experiments()} == {960, 1280}
         for scene in sweep.scenes:
             assert scene.cameras == ["Camera_0000.mp4", "Camera_0001.mp4", "Camera_0002.mp4"]
 
@@ -456,9 +455,12 @@ class TestPackagingAndColabCompatibility:
         assert "PYTHONUNBUFFERED" in train_code
         assert "PROGRESS_LOG_INTERVAL_SEC = 60" in train_code
         assert "stream_subprocess_output" in train_code
+        assert "sync_final_artifacts" in train_code
         assert "Drive" in train_code
         assert "F5" in train_code
-        assert 'BASE_MODEL = "yolo11m.pt"' in train_code
+        assert 'TRAIN_PROFILE = "calibration_1280_nomosaic"' in train_code
+        assert "configs/training/warehouse_3class_calibration.yaml" in train_code
+        assert "yolo11m.pt" in train_code
         assert 'DATASET_TAR_PATH = DRIVE_ROOT / "datasets" / "warehouse_3class_13k.tar"' in (
             train_code
         )
@@ -477,18 +479,26 @@ class TestPackagingAndColabCompatibility:
         assert "cleanup_raw_download_dir" in train_code
         assert "FRAME_STRIDE = 60" in train_code
         assert "MAX_FRAMES_PER_VIDEO = 150" in train_code
-        assert "EPOCHS = 60" in train_code
-        assert "PATIENCE = 25" in train_code
-        assert "IMGSZ = 1280" in train_code
+        assert "BACKUP_PRE_CALIB_BEST = True" in train_code
         assert "--raw-root" in train_code
         assert "--min-box-area-px" in train_code
         assert "--checkpoint-sync-dir" in train_code
         assert "--resume" in train_code
         assert "--base-model" in train_code
+        assert "--run-name" in train_code
         assert "--patience" in train_code
         assert "--imgsz" in train_code
         assert "--batch" in train_code
         assert "--cache" in train_code
         assert "--workers" in train_code
+        assert "--optimizer" in train_code
+        assert "--lr0" in train_code
+        assert "--lrf" in train_code
+        assert "--warmup-epochs" in train_code
+        assert "--scale" in train_code
+        assert "--mosaic" in train_code
+        assert "--mixup" in train_code
+        assert "--close-mosaic" in train_code
+        assert "--export-onnx" in train_code
         assert 'CACHE = "false"' in train_code
         assert "WORKERS = 8" in train_code

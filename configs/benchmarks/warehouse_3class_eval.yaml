@@ -1,7 +1,8 @@
 name: warehouse_3class_eval
 description: >-
-  Fast 960px BoT-SORT (Re-ID off) confidence and track-initiation threshold sweep
-  across Warehouse_020 and lighting/texture-shifted Warehouse_021 (Camera_0000..0002).
+  Post-calibration 1280px vs 960px BoT-SORT (Re-ID off) comparison across Warehouse_020
+  and lighting/texture-shifted Warehouse_021 (Camera_0000..0002) at standard
+  (0.15/0.25/0.30) and relaxed (0.10/0.18/0.22) confidence/track thresholds.
 headless: true
 warmup_frames: 5
 max_frames: 300
@@ -32,7 +33,29 @@ scenes:
     enabled: true
 
 experiments:
-  # Current 960px reference baseline (conf=0.15, Hi/New=0.25/0.30)
+  # 1280px standard thresholds (conf=0.15, Hi/New=0.25/0.30)
+  - name: ft3c_1280_c15_hi25_new30
+    model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
+    imgsz: 1280
+    conf_threshold: 0.15
+    tracker_type: botsort
+    use_reid: false
+    track_buffer: 45
+    track_high_thresh: 0.25
+    new_track_thresh: 0.30
+
+  # 1280px relaxed thresholds (conf=0.10, Hi/New=0.18/0.22)
+  - name: ft3c_1280_c10_hi18_new22
+    model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
+    imgsz: 1280
+    conf_threshold: 0.10
+    tracker_type: botsort
+    use_reid: false
+    track_buffer: 45
+    track_high_thresh: 0.18
+    new_track_thresh: 0.22
+
+  # 960px standard thresholds (conf=0.15, Hi/New=0.25/0.30)
   - name: ft3c_960_c15_hi25_new30
     model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
     imgsz: 960
@@ -43,7 +66,7 @@ experiments:
     track_high_thresh: 0.25
     new_track_thresh: 0.30
 
-  # Relaxed low-threshold profile A (conf=0.10, Hi/New=0.18/0.22)
+  # 960px relaxed thresholds (conf=0.10, Hi/New=0.18/0.22)
   - name: ft3c_960_c10_hi18_new22
     model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
     imgsz: 960
@@ -53,25 +76,3 @@ experiments:
     track_buffer: 45
     track_high_thresh: 0.18
     new_track_thresh: 0.22
-
-  # Relaxed low-threshold profile B (conf=0.10, Hi/New=0.18/0.20)
-  - name: ft3c_960_c10_hi18_new20
-    model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
-    imgsz: 960
-    conf_threshold: 0.10
-    tracker_type: botsort
-    use_reid: false
-    track_buffer: 45
-    track_high_thresh: 0.18
-    new_track_thresh: 0.20
-
-  # Aggressive low-threshold boundary check (conf=0.08, Hi/New=0.15/0.18)
-  - name: ft3c_960_c08_hi15_new18
-    model_path: "${WEIGHTS_ROOT:-weights}/warehouse_3class_best.pt"
-    imgsz: 960
-    conf_threshold: 0.08
-    tracker_type: botsort
-    use_reid: false
-    track_buffer: 45
-    track_high_thresh: 0.15
-    new_track_thresh: 0.18
