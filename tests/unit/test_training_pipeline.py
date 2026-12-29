@@ -316,7 +316,8 @@ class TestTrainingConfigAndRunner:
         assert ds_cfg.require_all_classes_in_train is True
 
         tr_cfg = load_training_config(TRAIN_CONFIG_YAML)
-        assert tr_cfg.base_model == "yolo11s.pt"
+        assert tr_cfg.base_model == "yolo11m.pt"
+        assert tr_cfg.run_name == "yolo11m_warehouse_3class"
         assert tr_cfg.epochs == 60
         assert tr_cfg.patience == 25
         assert tr_cfg.close_mosaic == 10
@@ -376,10 +377,10 @@ class TestTrainingConfigAndRunner:
                     {"save_dir": run_dir, "results_dict": {"metrics/mAP50(B)": 0.86}},
                 )()
 
-        # 1. Auto-derived run_name updates yolo11s_warehouse_3class -> yolo11m_warehouse_3class.
+        # 1. Auto-derived run_name updates yolo11m_warehouse_3class -> yolo11s_warehouse_3class.
         res_auto = run_finetune(
             tr_cfg,
-            base_model_override="yolo11m.pt",
+            base_model_override="yolo11s.pt",
             dataset_yaml_override=ds_yaml,
             output_dir_override=tmp_path / "auto_name_out",
             device_override="cpu",
@@ -395,7 +396,7 @@ class TestTrainingConfigAndRunner:
             close_mosaic_override=0,
             model_loader=lambda _w: _FakeYOLO(),
         )
-        assert captured_kwargs["name"] == "yolo11m_warehouse_3class"
+        assert captured_kwargs["name"] == "yolo11s_warehouse_3class"
         assert captured_kwargs["epochs"] == 12
         assert captured_kwargs["patience"] == 0
         assert captured_kwargs["optimizer"] == "SGD"
@@ -406,8 +407,8 @@ class TestTrainingConfigAndRunner:
         assert captured_kwargs["mosaic"] == pytest.approx(0.0)
         assert captured_kwargs["mixup"] == pytest.approx(0.0)
         assert captured_kwargs["close_mosaic"] == 0
-        assert res_auto.summary["run_name"] == "yolo11m_warehouse_3class"
-        assert res_auto.summary["base_model"] == "yolo11m.pt"
+        assert res_auto.summary["run_name"] == "yolo11s_warehouse_3class"
+        assert res_auto.summary["base_model"] == "yolo11s.pt"
         assert res_auto.summary["optimizer"] == "SGD"
         assert res_auto.summary["lr0"] == pytest.approx(0.001)
         assert res_auto.summary["lrf"] == pytest.approx(0.05)
@@ -485,9 +486,13 @@ class TestTrainingConfigAndRunner:
         assert cli_captured["export_onnx"] is False
 
     def test_resumed_metadata_all_diagnostic_plots_and_onnx_export(self, tmp_path: Path) -> None:
-        tr_cfg = load_training_config(TRAIN_CONFIG_YAML)
-        assert tr_cfg.base_model == "yolo11s.pt"
-        assert tr_cfg.run_name == "yolo11s_warehouse_3class"
+        base_cfg = load_training_config(TRAIN_CONFIG_YAML)
+        assert base_cfg.base_model == "yolo11m.pt"
+        assert base_cfg.run_name == "yolo11m_warehouse_3class"
+        # Simulate resuming a YOLO11m checkpoint while passing a mismatched yolo11s config.
+        tr_cfg = base_cfg.model_copy(
+            update={"base_model": "yolo11s.pt", "run_name": "yolo11s_warehouse_3class"}
+        )
 
         resumed_out = tmp_path / "resumed_out"
         sync_dir = tmp_path / "drive_sync"

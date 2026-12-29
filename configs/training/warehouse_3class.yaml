@@ -1,4 +1,4 @@
-# AI City MTMC_Tracking_2026 -> 3-Class Warehouse YOLO Fine-Tuning Config (Round 3: 1280px domain-robust)
+# AI City MTMC_Tracking_2026 -> 3-Class Warehouse YOLO Fine-Tuning Config (1280px domain-robust)
 # Classes: 0: person, 1: forklift, 2: pallet_truck
 
 dataset:
@@ -30,10 +30,10 @@ dataset:
   jpeg_quality: 92
 
 training:
-  base_model: "yolo11s.pt"
+  base_model: "yolo11m.pt"
   dataset_yaml: "${DATASET_ROOT:-/content/datasets/warehouse_3class}/dataset.yaml"
   output_dir: "${OUTPUT_ROOT:-outputs}/training/warehouse_3class"
-  run_name: "yolo11s_warehouse_3class"
+  run_name: "yolo11m_warehouse_3class"
   epochs: 60
   imgsz: 1280
   # Accepts positive int, -1 (Ultralytics auto), or float in (0, 1] for auto-VRAM fill

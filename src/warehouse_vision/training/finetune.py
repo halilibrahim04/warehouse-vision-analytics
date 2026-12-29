@@ -1,4 +1,4 @@
-"""Lazy-imported Ultralytics YOLO 3-class fine-tuning runner tuned for Tesla T4 VRAM budgets."""
+"""Lazy-imported Ultralytics YOLO 3-class fine-tuning runner with auto-VRAM batching and resume."""
 
 from __future__ import annotations
 
@@ -199,7 +199,7 @@ class TrainingConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    base_model: str = Field(default="yolo11s.pt", min_length=1)
+    base_model: str = Field(default="yolo11m.pt", min_length=1)
     dataset_yaml: str = Field(
         default="${DATASET_ROOT:-/content/datasets/warehouse_3class}/dataset.yaml",
         min_length=1,
@@ -207,7 +207,7 @@ class TrainingConfig(BaseModel):
     output_dir: str = Field(
         default="${OUTPUT_ROOT:-outputs}/training/warehouse_3class", min_length=1
     )
-    run_name: str = Field(default="yolo11s_warehouse_3class", min_length=1)
+    run_name: str = Field(default="yolo11m_warehouse_3class", min_length=1)
     epochs: int = Field(default=50, ge=1)
     imgsz: int = Field(default=1280, ge=320)
     batch: int | float = Field(default=0.80)

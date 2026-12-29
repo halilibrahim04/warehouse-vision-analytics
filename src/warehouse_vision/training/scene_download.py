@@ -404,7 +404,7 @@ def prepare_resume_workspace(
     drive_export_dir: str | Path,
     local_train_out: str | Path,
     *,
-    run_name: str = "yolo11s_warehouse_3class",
+    run_name: str = "yolo11m_warehouse_3class",
 ) -> Path:
     """Restore Drive `last.pt` (and optional `best.pt`/`results.csv`) into local Ultralytics run."""
     drive_dir = Path(drive_export_dir)

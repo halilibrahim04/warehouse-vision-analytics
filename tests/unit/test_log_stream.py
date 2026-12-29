@@ -42,7 +42,7 @@ class TestProgressLineClassification:
         )
         assert not is_progress_line("UserWarning: Training split has 0 instances for pallet_truck")
         assert not is_progress_line("RuntimeError: CUDA out of memory")
-        assert not is_progress_line("Drive yedekleme tamamlandı: /content/drive/MyDrive/models")
+        assert not is_progress_line("Drive backup complete: /content/drive/MyDrive/models")
 
     def test_detects_100_percent_completion_with_ansi(self) -> None:
         assert is_progress_complete("1/50: \x1b[1m100%\x1b[0m ━━━━━━━━━━━━ 338/338")

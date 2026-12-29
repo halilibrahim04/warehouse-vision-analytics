@@ -27,7 +27,7 @@ from warehouse_vision.contracts.models import (
     ZoneType,
 )
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 __all__ = [
     "__version__",

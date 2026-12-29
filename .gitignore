@@ -3,6 +3,10 @@
 venv/
 env/
 
+# Environment variables and secrets
+.env
+.env.*
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -23,7 +27,7 @@ dist/
 htmlcov/
 coverage.xml
 
-# Media files, datasets, and model weights (AGENTS.md)
+# Media files, archives, datasets, caches, and model weights
 *.mp4
 *.avi
 *.mov
@@ -36,17 +40,23 @@ coverage.xml
 *.trt
 *.tflite
 *.weights
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.cache
 data/
 datasets/
 weights/
 models/
 
-# Raw run outputs and logs
+# Raw run outputs, logs, and temporary files
 outputs/
 runs/
 logs/
 *.jsonl
 *.log
+*.tmp.*
 
 # IDE & OS artifacts
 .vscode/

@@ -4,9 +4,36 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "warehouse-vision-analytics"
-version = "0.1.0"
+version = "1.0.0"
 description = "Modular fixed-camera video analytics for warehouse, industrial safety, and retail environments."
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
+authors = [
+    { name = "Halil İbrahim Tosya" },
+]
+keywords = [
+    "computer-vision",
+    "yolo",
+    "multi-object-tracking",
+    "botsort",
+    "bytetrack",
+    "video-analytics",
+    "warehouse-safety",
+    "dwell-time",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
 dependencies = [
     "pydantic>=2.9,<3.0",
     "pyyaml>=6.0",
@@ -30,6 +57,11 @@ vision = [
     "boxmot>=26.0,<27.0",
     "lap>=0.5.12",
 ]
+
+[project.urls]
+Homepage = "https://github.com/halilibrahim04/warehouse-vision-analytics"
+Repository = "https://github.com/halilibrahim04/warehouse-vision-analytics"
+Issues = "https://github.com/halilibrahim04/warehouse-vision-analytics/issues"
 
 [project.scripts]
 warehouse-vision = "warehouse_vision.cli:app"
